@@ -141,8 +141,9 @@ int main(int argc, char *argv[]) {
 
     if (s.debug) {
         __android_log_print(ANDROID_LOG_FATAL, THIS_FILE, "Debug mode activated.");
-        mg_log_set(MG_LL_DEBUG);
     }
+    // Mongoose defaults to debug logs since 7.19
+    mg_log_set(s.debug ? MG_LL_DEBUG : MG_LL_INFO);
 
     oom_adjust_setup();
 
