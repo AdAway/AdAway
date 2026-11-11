@@ -138,6 +138,10 @@ int main(int argc, char *argv[]) {
         __android_log_print(ANDROID_LOG_FATAL, THIS_FILE, "Missing parameters.");
         return EXIT_FAILURE;
     }
+    if (s.tls_opts.cert.len == 0 || s.tls_opts.key.len == 0) {
+        __android_log_print(ANDROID_LOG_FATAL, THIS_FILE, "Failed to load TLS certificate.");
+        return EXIT_FAILURE;
+    }
 
     if (s.debug) {
         __android_log_print(ANDROID_LOG_FATAL, THIS_FILE, "Debug mode activated.");
