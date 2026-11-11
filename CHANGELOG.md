@@ -3,12 +3,13 @@
 ## [6.1.5] - Unreleased
 
 - Add always-on VPN detection during setup
+- Add category to the quick settings tile
 - Improve web signal handling and OOM killer
 - Update mongoose web server
 - Update Android gradle plugin
 - Update NDK
 
-Special thanks to El-Virus, Fry-kun for its contribution.
+Special thanks to El-Virus, Fry-kun and NightlyNexus for their contributions.
 
 ## [6.1.4] - 2024-10-27
 
