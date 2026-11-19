@@ -1,4 +1,4 @@
-import com.android.build.gradle.internal.tasks.LibraryJniLibsTask
+import com.android.build.gradle.internal.tasks.MergeNativeLibsTask
 
 apply plugin: 'com.android.library'
 
@@ -60,7 +60,6 @@ def renameJniLibAsExecutable = tasks.register('renameJniLibAsExecutable', Copy) 
     }
 }
 
-tasks.withType(LibraryJniLibsTask).configureEach {
+tasks.withType(MergeNativeLibsTask).configureEach {
     dependsOn renameJniLibAsExecutable
 }
-
