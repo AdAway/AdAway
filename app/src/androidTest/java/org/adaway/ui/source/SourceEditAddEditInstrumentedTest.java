@@ -15,9 +15,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
 import android.view.Menu;
 import android.view.View;
 import android.view.ViewGroup;
@@ -34,6 +37,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
 import androidx.test.runner.lifecycle.Stage;
+import androidx.work.WorkManager;
 
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.button.MaterialButton;
@@ -51,6 +55,7 @@ import org.adaway.model.adblocking.AdBlockMethod;
 import org.adaway.model.adblocking.AdBlockModel;
 import org.adaway.model.source.SourceModel;
 import org.adaway.model.source.SourceOperationCoordinator;
+import org.adaway.model.source.SourceUpdateService;
 import org.adaway.testing.InstrumentedTestState;
 import org.adaway.ui.home.HomeActivity;
 import org.adaway.util.AppExecutors;
@@ -320,6 +325,184 @@ public class SourceEditAddEditInstrumentedTest {
     }
 
     @Test(timeout = 120_000)
+    public void advertisedDocumentGrantDeniedOnSaveKeepsDraftAndAllowsUrlRetry() throws Exception {
+        seedDownloadedSource(this.context);
+        Uri file = ungrantedDocument();
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        Instrumentation.ActivityMonitor monitor = advertiseDocumentGrant(inst, file);
+        Intent edit = new Intent(this.context, SourceEditActivity.class)
+                .putExtra(SourceEditActivity.SOURCE_ID, DELETE_SOURCE_ID);
+        String save = this.context.getString(R.string.checkbox_list_context_apply);
+        try (ActivityScenario<SourceEditActivity> scenario = ActivityScenario.launch(edit)) {
+            SourceEditActivity activity = waitForActivity(SourceEditActivity.class);
+            waitForFieldText(activity, R.id.labelEditText, DELETE_LABEL);
+            scenario.onActivity(owner -> {
+                ((TextView) owner.findViewById(R.id.labelEditText)).setText(EDIT_LABEL);
+                owner.findViewById(R.id.file_button).performClick();
+            });
+            waitForFieldText(activity, R.id.file_location_text_view, file.toString());
+            assertEquals(1, monitor.getHits());
+            scenario.onActivity(owner -> assertNull(
+                    ((TextView) owner.findViewById(R.id.file_location_text_view)).getError()));
+            assertNoPersistedRead(file);
+            saveAndAssertFileGrantDenied(scenario, file);
+            assertFieldText(activity, R.id.labelEditText, EDIT_LABEL);
+            var dao = AppDatabase.getInstance(this.context).hostsSourceDao();
+            HostsSource original = dao.getById(DELETE_SOURCE_ID).orElseThrow();
+            assertEquals(DELETE_URL, original.getUrl());
+            assertEquals(DELETE_LABEL, original.getLabel());
+            assertEquals("Denied Save must not add a source", 1, dao.getAll().size());
+            assertEquals("Denied Save must keep downloaded rules", 1,
+                    countListRowsForSource(DELETE_SOURCE_ID));
+            assertNoSourceRefresh();
+
+            scenario.onActivity(owner -> owner.findViewById(R.id.url_button).performClick());
+            assertFieldText(activity, R.id.location_edit_text, DELETE_URL);
+            clickAccessibilityText(save);
+            awaitEditorClosed(scenario);
+            HostsSource recovered = waitForSource(DELETE_URL);
+            assertEquals(DELETE_SOURCE_ID, recovered.getId());
+            assertEquals(EDIT_LABEL, recovered.getLabel());
+        } finally {
+            inst.removeMonitor(monitor);
+        }
+    }
+
+    @Test(timeout = 120_000)
+    public void renamingRestoredFileWithoutGrantKeepsSourceAndRulesWithoutRefresh() throws Exception {
+        Uri file = ungrantedDocument();
+        seedDownloadedSource(this.context, file.toString());
+        assertNoPersistedRead(file);
+        var rules = AppDatabase.getInstance(this.context).hostsListItemDao();
+        List<HostListItem> originalRules = rules.getAll();
+        assertEquals(1, originalRules.size());
+        Intent edit = new Intent(this.context, SourceEditActivity.class)
+                .putExtra(SourceEditActivity.SOURCE_ID, DELETE_SOURCE_ID);
+        try (ActivityScenario<SourceEditActivity> scenario = ActivityScenario.launch(edit)) {
+            waitForFieldText(waitForActivity(SourceEditActivity.class), R.id.file_location_text_view,
+                    file.toString());
+            scenario.onActivity(owner ->
+                    ((TextView) owner.findViewById(R.id.labelEditText)).setText(EDIT_LABEL));
+            clickAccessibilityText(this.context.getString(R.string.checkbox_list_context_apply));
+            awaitEditorClosed(scenario);
+        }
+        HostsSource renamed = waitForSource(file.toString());
+        assertEquals(DELETE_SOURCE_ID, renamed.getId());
+        assertEquals(EDIT_LABEL, renamed.getLabel());
+        assertEquals(originalRules, rules.getAll());
+        assertNoPersistedRead(file);
+        assertNoSourceRefresh();
+    }
+
+    @Test(timeout = 120_000)
+    public void reselectingSameRestoredFileWithoutGrantStillDeniesSaveAfterRotation() throws Exception {
+        Uri file = ungrantedDocument();
+        seedDownloadedSource(this.context, file.toString());
+        assertNoPersistedRead(file);
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        Instrumentation.ActivityMonitor monitor = advertiseDocumentGrant(inst, file);
+        Intent edit = new Intent(this.context, SourceEditActivity.class)
+                .putExtra(SourceEditActivity.SOURCE_ID, DELETE_SOURCE_ID);
+        try (ActivityScenario<SourceEditActivity> scenario = ActivityScenario.launch(edit)) {
+            SourceEditActivity original = waitForActivity(SourceEditActivity.class);
+            waitForFieldText(original, R.id.file_location_text_view, file.toString());
+            assertEquals("Loading the saved file must not launch the picker", 0, monitor.getHits());
+            scenario.onActivity(owner -> {
+                ((TextView) owner.findViewById(R.id.labelEditText)).setText(EDIT_LABEL);
+                assertTrue(owner.findViewById(R.id.file_location_text_view).performClick());
+            });
+            inst.waitForIdleSync();
+            assertEquals(1, monitor.getHits());
+            scenario.onActivity(owner -> assertNull(
+                    ((TextView) owner.findViewById(R.id.file_location_text_view)).getError()));
+            SourceEditActivity rotated = rotateEditor(original);
+            waitForDiskIoIdle();
+            inst.waitForIdleSync();
+            assertFieldText(rotated, R.id.labelEditText, EDIT_LABEL);
+            assertFieldText(rotated, R.id.file_location_text_view, file.toString());
+            assertEquals("Rotation must not supply another picker result", 1, monitor.getHits());
+            saveAndAssertFileGrantDenied(scenario, file);
+            HostsSource unchanged = waitForSource(file.toString());
+            assertEquals(DELETE_SOURCE_ID, unchanged.getId());
+            assertEquals(DELETE_LABEL, unchanged.getLabel());
+            assertEquals(1, countListRowsForSource(DELETE_SOURCE_ID));
+            assertNoPersistedRead(file);
+            assertNoSourceRefresh();
+        } finally {
+            inst.removeMonitor(monitor);
+        }
+    }
+
+    private static Uri ungrantedDocument() {
+        return DocumentsContract.buildDocumentUri("com.android.externalstorage.documents",
+                "primary:adaway-ungranted-" + SystemClock.elapsedRealtimeNanos() + ".txt");
+    }
+
+    private static Instrumentation.ActivityMonitor advertiseDocumentGrant(Instrumentation inst,
+                                                                         Uri file) throws Exception {
+        // The intercepted result advertises a persistable grant but no OS picker issues one.
+        Intent result = new Intent().setData(file).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        IntentFilter picker = new IntentFilter(Intent.ACTION_OPEN_DOCUMENT);
+        picker.addCategory(Intent.CATEGORY_OPENABLE);
+        picker.addDataType("*/*");
+        return inst.addMonitor(picker, new Instrumentation.ActivityResult(Activity.RESULT_OK, result), true);
+    }
+
+    private void assertNoPersistedRead(Uri file) {
+        assertTrue("Unexpected persisted read grant for " + file,
+                this.context.getContentResolver().getPersistedUriPermissions().stream()
+                        .noneMatch(p -> p.isReadPermission() && file.equals(p.getUri())));
+    }
+
+    private void assertNoSourceRefresh() throws Exception {
+        WorkManager work = WorkManager.getInstance(this.context);
+        assertTrue("Unexpected source refresh", work.getWorkInfosForUniqueWork(
+                SourceUpdateService.WORK_NAME_NOW).get(5, TimeUnit.SECONDS).isEmpty());
+        assertTrue("Unexpected unnamed refresh", work.getWorkInfosByTag(
+                SourceUpdateService.HostsSourcesImmediateUpdateWorker.class.getName())
+                .get(5, TimeUnit.SECONDS).isEmpty());
+    }
+
+    private void saveAndAssertFileGrantDenied(ActivityScenario<SourceEditActivity> scenario,
+                                              Uri file) throws Exception {
+        scenario.onActivity(owner -> {
+            TextView field = owner.findViewById(R.id.file_location_text_view);
+            assertNull("Grant denial belongs to Save, not selection", field.getError());
+            assertTrue(editorMenu(owner).findItem(R.id.apply_action).isEnabled());
+        });
+        clickAccessibilityText(this.context.getString(R.string.checkbox_list_context_apply));
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        waitForDiskIoIdle();
+        scenario.onActivity(owner -> {
+            TextView field = owner.findViewById(R.id.file_location_text_view);
+            assertTrue(field.isShown() && field.isEnabled());
+            assertEquals(owner.getString(R.string.source_edit_file_grant_denied),
+                    String.valueOf(field.getError()));
+            assertEquals(file.toString(), field.getText().toString());
+            assertTrue(editorMenu(owner).findItem(R.id.apply_action).isEnabled());
+        });
+    }
+
+    private static SourceEditActivity rotateEditor(SourceEditActivity original) throws Exception {
+        boolean portrait = original.getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        int target = portrait ? Configuration.ORIENTATION_LANDSCAPE : Configuration.ORIENTATION_PORTRAIT;
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
+                original.setRequestedOrientation(portrait ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
+        long deadline = SystemClock.uptimeMillis() + TIMEOUT_MS;
+        do {
+            SourceEditActivity current = waitForActivity(SourceEditActivity.class);
+            if (current != original && current.getResources().getConfiguration().orientation == target) {
+                return current;
+            }
+            SystemClock.sleep(50);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError("Editor did not recreate in the requested orientation");
+    }
+
+    @Test(timeout = 120_000)
     public void existingAllowSourceLoadsCorrectlyAndLabelEditPreservesFormat() throws Exception {
         seedDownloadedSource(this.context);
         runDatabaseWork(this.context, database -> {
@@ -490,7 +673,7 @@ public class SourceEditAddEditInstrumentedTest {
                 HostsSource duplicate = new HostsSource();
                 duplicate.setLabel(EDIT_LABEL);
                 duplicate.setUrl(EDIT_URL);
-                model.saveSource(-1, duplicate);
+                model.saveSource(-1, duplicate, false);
             });
             release.countDown();
             awaitEditorClosed(scenario);
@@ -1383,11 +1566,15 @@ public class SourceEditAddEditInstrumentedTest {
     }
 
     private static void seedDownloadedSource(Context context) {
+        seedDownloadedSource(context, DELETE_URL);
+    }
+
+    private static void seedDownloadedSource(Context context, String url) {
         runDatabaseWork(context, database -> {
             HostsSource source = new HostsSource();
             source.setId(DELETE_SOURCE_ID);
             source.setLabel(DELETE_LABEL);
-            source.setUrl(DELETE_URL);
+            source.setUrl(url);
             source.setEnabled(true);
             database.hostsSourceDao().insert(source);
 

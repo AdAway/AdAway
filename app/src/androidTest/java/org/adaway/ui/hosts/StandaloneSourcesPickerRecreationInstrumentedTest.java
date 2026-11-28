@@ -1,6 +1,7 @@
 package org.adaway.ui.hosts;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
@@ -13,6 +14,9 @@ import android.app.ActivityManager;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
+import android.database.DatabaseUtils;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Environment;
@@ -27,6 +31,7 @@ import android.widget.TextView;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
+import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
@@ -37,11 +42,13 @@ import androidx.work.WorkManager;
 
 import com.google.android.material.button.MaterialButton;
 
+import org.adaway.AdAwayApplication;
 import org.adaway.R;
 import org.adaway.db.AppDatabase;
 import org.adaway.db.entity.HostsSource;
 import org.adaway.helper.PreferenceHelper;
 import org.adaway.model.adblocking.AdBlockMethod;
+import org.adaway.model.source.SourceOperationCoordinator;
 import org.adaway.model.source.SourceUpdateService;
 import org.adaway.testing.InstrumentedTestState;
 import org.adaway.testing.VisibleTextAction;
@@ -66,16 +73,20 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
-/** WF:LEG-002: standalone Sources starts the custom editor; only the editor owns the SAF result. */
+/** WF:LEG-002 / B9-EDIT-001: real DocumentsUI results, editor recreation and durable read grants. */
 @RunWith(AndroidJUnit4.class)
 @SdkSuppress(minSdkVersion = 29)
 public class StandaloneSourcesPickerRecreationInstrumentedTest {
     private static final String DRAFT = "Unsaved picker draft";
     private static final String STORAGE = "com.android.externalstorage.documents";
+    private static final String FAIL_INSERT_TRIGGER = "fail_picker_fixture_insert";
     private final Context context = ApplicationProvider.getApplicationContext();
     private final Instrumentation inst = InstrumentationRegistry.getInstrumentation();
     private ActivityManager.AppTask task;
     private File fixture;
+    private SourceOperationCoordinator.Lease saveRefreshSlot;
+
+    private enum Journey { CANCEL, DISCARD, SAVE }
 
     public static class OwnerProbe extends ViewModel {}
 
@@ -85,35 +96,69 @@ public class StandaloneSourcesPickerRecreationInstrumentedTest {
     }
 
     @After public void cleanUp() throws Exception {
-        try {
-            if (task != null) task.finishAndRemoveTask();
-            if (fixture != null) {
-                Uri uri = document(fixture);
-                if (hasReadGrant(uri)) context.getContentResolver().releasePersistableUriPermission(
-                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                Files.deleteIfExists(fixture.toPath());
+        // A cancelled worker can still be unwinding. Keep it out of the importer through cleanup.
+        try (var slot = saveRefreshSlot) {
+            try {
+                if (task != null) task.finishAndRemoveTask();
+                if (slot != null) {
+                    inst.waitForIdleSync();
+                    sourceRows(); // Drain any editor Save before cancelling its queued refresh.
+                }
+            } finally {
+                try {
+                    InstrumentedTestState.resetForPassiveRootUi(context, "finish standalone picker");
+                } finally {
+                    removeFixture();
+                }
             }
-        } finally {
-            InstrumentedTestState.resetForPassiveRootUi(context, "finish standalone picker");
         }
+    }
+
+    private void removeFixture() throws Exception {
+        if (fixture == null) return;
+        Uri uri = document(fixture);
+        var dao = AppDatabase.getInstance(context).hostsSourceDao();
+        dao.getByUrl(uri.toString()).ifPresent(dao::delete);
+        if (hasReadGrant(uri)) context.getContentResolver().releasePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Files.deleteIfExists(fixture.toPath());
+        assertTrue("Fixture source survived cleanup", dao.getByUrl(uri.toString()).isEmpty());
+        assertFalse("Fixture read grant survived cleanup", hasReadGrant(uri));
+        assertTrue("Fixture file survived cleanup", Files.notExists(fixture.toPath()));
     }
 
     @Test(timeout = 90_000)
     public void cancelFilePickerAfterRecreationReturnsToUnsavedEditor() throws Exception {
-        exercisePicker();
+        exercisePicker(Journey.CANCEL);
     }
 
     @Test(timeout = 90_000)
     public void pickTinyFileAfterRecreationDeliversUriToUnsavedEditor() throws Exception {
-        // Android/media (unlike Android/data) is browsable by DocumentsUI.
-        File directory = context.getExternalMediaDirs()[0];
-        assertNotNull("Primary shared storage is required", directory);
-        fixture = File.createTempFile("adaway-picker-", ".txt", directory);
-        Files.write(fixture.toPath(), "0.0.0.0 picker.example\n".getBytes(StandardCharsets.UTF_8));
-        exercisePicker();
+        exercisePicker(Journey.DISCARD);
     }
 
-    private void exercisePicker() throws Exception {
+    @Test(timeout = 120_000)
+    public void failedFileSaveRollsBackGrantThenRetrySurvivesDiscardAndReopen() throws Exception {
+        // Exercise the real enqueue, but keep its worker from importing unrelated subscriptions.
+        var operations = ((AdAwayApplication) context.getApplicationContext()).getSourceOperations();
+        saveRefreshSlot = operations.tryAcquire();
+        assertNotNull("Expected the refresh worker's update slot to be idle", saveRefreshSlot);
+        exercisePicker(Journey.SAVE);
+        assertEquals("Successful Save must enqueue one source refresh", 1,
+                WorkManager.getInstance(context).getWorkInfosForUniqueWork(SourceUpdateService.WORK_NAME_NOW)
+                        .get(5, TimeUnit.SECONDS).size());
+    }
+
+    private void exercisePicker(Journey journey) throws Exception {
+        if (journey != Journey.CANCEL) {
+            // Android/media (unlike Android/data) is browsable by DocumentsUI.
+            File directory = context.getExternalMediaDirs()[0];
+            assertNotNull("Primary shared storage is required", directory);
+            fixture = File.createTempFile("adaway-picker-", ".txt", directory);
+            Files.write(fixture.toPath(), "0.0.0.0 picker.example\n".getBytes(StandardCharsets.UTF_8));
+        }
+        Uri uri = fixture == null ? null : document(fixture);
+        boolean grantedBeforePick = uri != null && hasReadGrant(uri);
         Uri startFolder = fixture == null ? DocumentsContract.buildRootUri(STORAGE, "primary")
                 : document(fixture.getParentFile());
         List<Intent> launches = new ArrayList<>();
@@ -186,7 +231,7 @@ public class StandaloneSourcesPickerRecreationInstrumentedTest {
                 assertTrue(inst.getUiAutomation().performGlobalAction(
                         AccessibilityService.GLOBAL_ACTION_BACK));
             } else {
-                await("clickable fixture in DocumentsUI", () -> clickDocument(fixture.getName()));
+                clickFixture();
             }
 
             SourceEditActivity restored = resumed(SourceEditActivity.class);
@@ -203,10 +248,20 @@ public class StandaloneSourcesPickerRecreationInstrumentedTest {
                         : document(fixture).toString(), location.getText().toString());
                 return null;
             });
-            if (fixture != null) {
-                assertTrue("Editor persisted read access", hasReadGrant(document(fixture)));
+            boolean grantedAfterPick = uri != null && hasReadGrant(uri);
+            if (uri != null) {
+                SourceEditActivity rotated = rotateEditor(restored);
+                assertFileDraft(rotated, DRAFT, uri);
+                assertEquals("Rotation changed the selected document's persisted read grant",
+                        grantedAfterPick, hasReadGrant(uri));
+                assertEquals("Rotation must not save the draft", rows, sourceRows());
+                if (journey == Journey.SAVE) {
+                    failInsertThenRetry(rotated, uri, rows, grantedBeforePick, grantedAfterPick);
+                }
             }
-            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            if (journey != Journey.SAVE) {
+                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            }
             HostsSourcesActivity returned = resumed(HostsSourcesActivity.class);
             assertNotSame(sources, returned);
             onMain(() -> {
@@ -223,11 +278,111 @@ public class StandaloneSourcesPickerRecreationInstrumentedTest {
                 return null;
             });
             assertEquals("Only standalone Sources remains", 1, task.getTaskInfo().numActivities);
-            assertEquals("An unsaved file draft must not change subscriptions", rows, sourceRows());
-            assertNoRefresh();
+            if (journey == Journey.SAVE) {
+                assertSavedGrantSurvivesAnotherDraft(returned, uri, rows);
+            } else {
+                assertEquals("An unsaved file draft must not change subscriptions", rows, sourceRows());
+                if (uri != null) {
+                    assertEquals("Back must restore the pre-pick read grant (after pick: "
+                            + grantedAfterPick + ")", grantedBeforePick, hasReadGrant(uri));
+                }
+                assertNoRefresh();
+            }
         } finally {
             inst.removeMonitor(monitor);
         }
+    }
+
+    private SourceEditActivity rotateEditor(SourceEditActivity editor) {
+        int orientation = onMain(() -> {
+            boolean portrait = editor.getResources().getConfiguration().orientation
+                    == Configuration.ORIENTATION_PORTRAIT;
+            editor.setRequestedOrientation(portrait ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            return portrait ? Configuration.ORIENTATION_LANDSCAPE : Configuration.ORIENTATION_PORTRAIT;
+        });
+        await("selected editor destroyed by rotation", () -> onMain(editor::isDestroyed));
+        SourceEditActivity rotated = resumed(SourceEditActivity.class);
+        assertEquals(orientation, rotated.getResources().getConfiguration().orientation);
+        return rotated;
+    }
+
+    private void assertFileDraft(SourceEditActivity editor, String label, Uri uri) {
+        await("file editor showing " + uri, () -> onMain(() -> {
+            TextView location = editor.findViewById(R.id.file_location_text_view);
+            TextView name = editor.findViewById(R.id.labelEditText);
+            return location.isShown() && uri.toString().contentEquals(location.getText())
+                    && label.contentEquals(name.getText())
+                    && ((MaterialButton) editor.findViewById(R.id.file_button)).isChecked();
+        }));
+    }
+
+    private void failInsertThenRetry(SourceEditActivity editor, Uri uri, Map<Integer, String> rows,
+                                     boolean grantedBeforePick, boolean grantedAfterPick) throws Exception {
+        var db = AppDatabase.getInstance(context).getOpenHelper().getWritableDatabase();
+        db.execSQL("CREATE TRIGGER " + FAIL_INSERT_TRIGGER + " BEFORE INSERT ON hosts_sources "
+                + "WHEN NEW.url = " + DatabaseUtils.sqlEscapeString(uri.toString())
+                + " BEGIN SELECT RAISE(ABORT, 'failed picker fixture insert'); END");
+        try {
+            clickSave();
+            String error = context.getString(R.string.source_edit_save_failed);
+            await("Save reports the failed write on the file field", () -> onMain(() -> {
+                TextView field = editor.findViewById(R.id.file_location_text_view);
+                return error.equals(String.valueOf(field.getError()));
+            }));
+            assertFileDraft(editor, DRAFT, uri);
+            assertEquals("Failed Save changed subscriptions", rows, sourceRows());
+            assertEquals("Failed Save left a durable grant (after pick: " + grantedAfterPick + ")",
+                    grantedBeforePick, hasReadGrant(uri));
+            assertNoRefresh();
+        } finally {
+            db.execSQL("DROP TRIGGER IF EXISTS " + FAIL_INSERT_TRIGGER);
+            try (var triggers = db.query("SELECT name FROM sqlite_master WHERE type='trigger' AND name=?",
+                    new Object[]{FAIL_INSERT_TRIGGER})) {
+                assertEquals("Fixture insert trigger survived cleanup", 0, triggers.getCount());
+            }
+        }
+        clickSave();
+    }
+
+    private void assertSavedGrantSurvivesAnotherDraft(HostsSourcesActivity sources, Uri uri,
+                                                      Map<Integer, String> before) throws Exception {
+        var dao = AppDatabase.getInstance(context).hostsSourceDao();
+        HostsSource saved = dao.getByUrl(uri.toString()).orElseThrow(() ->
+                new AssertionError("Retry closed the editor without saving the file source"));
+        Map<Integer, String> savedRows = sourceRows();
+        assertEquals(before.size() + 1, savedRows.size());
+        assertTrue(savedRows.entrySet().containsAll(before.entrySet()));
+        assertEquals(DRAFT, saved.getLabel());
+        assertTrue("Successful Save did not retain the read grant", hasReadGrant(uri));
+
+        assertTrue(onMain(() -> sources.findViewById(R.id.hosts_sources_add).performClick()));
+        VisibleTextAction.click(context.getString(R.string.filter_add_custom));
+        SourceEditActivity second = resumed(SourceEditActivity.class);
+        String abandoned = "Another unsaved file draft";
+        inst.runOnMainSync(() -> ((TextView) second.findViewById(R.id.labelEditText))
+                .setText(abandoned));
+        VisibleTextAction.click(context.getString(R.string.source_edit_file));
+        clickFixture();
+        assertFileDraft(resumed(SourceEditActivity.class), abandoned, uri);
+        inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        HostsSourcesActivity returned = resumed(HostsSourcesActivity.class);
+        assertEquals("Discarding the second draft changed the saved rows", savedRows, sourceRows());
+        assertTrue("Discard revoked the saved source's grant", hasReadGrant(uri));
+
+        await("accessible saved source row", () -> {
+            if (clickLabel(context.getPackageName(), saved.getLabel())) return true;
+            inst.runOnMainSync(() -> {
+                RecyclerView list = returned.findViewById(R.id.hosts_sources_list);
+                list.scrollBy(0, list.getHeight() / 2);
+            });
+            return false;
+        });
+        SourceEditActivity reopened = resumed(SourceEditActivity.class);
+        assertEquals(saved.getId(), reopened.getIntent().getIntExtra(SourceEditActivity.SOURCE_ID, -1));
+        assertFileDraft(reopened, DRAFT, uri);
+        assertEquals(savedRows, sourceRows());
+        assertTrue("Reopened file source lost the persisted read grant", hasReadGrant(uri));
     }
 
     private static OwnerProbe sourcesOwner(HostsSourcesActivity activity) {
@@ -299,15 +454,25 @@ public class StandaloneSourcesPickerRecreationInstrumentedTest {
         });
     }
 
-    private boolean clickDocument(String filename) {
+    private void clickSave() {
+        String save = context.getString(R.string.checkbox_list_context_apply);
+        await("clickable Save action", () -> clickLabel(context.getPackageName(), save));
+    }
+
+    private void clickFixture() {
+        await("clickable fixture in DocumentsUI", () -> clickLabel(".documentsui", fixture.getName()));
+    }
+
+    private boolean clickLabel(String packageSuffix, String label) {
         AccessibilityNodeInfo root = inst.getUiAutomation().getRootInActiveWindow();
         if (root == null) return false;
         try {
-            if (!String.valueOf(root.getPackageName()).endsWith(".documentsui")) return false;
-            List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(filename);
+            if (!String.valueOf(root.getPackageName()).endsWith(packageSuffix)) return false;
+            List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(label);
             try {
                 for (AccessibilityNodeInfo match : matches) {
-                    if (!match.isVisibleToUser() || !filename.equals(String.valueOf(match.getText()))) {
+                    if (!match.isVisibleToUser() || !(label.equals(String.valueOf(match.getText()))
+                            || label.equals(String.valueOf(match.getContentDescription())))) {
                         continue;
                     }
                     // DocsUI's item delegate can expose ACTION_CLICK without isClickable().
