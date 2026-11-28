@@ -59,6 +59,9 @@ public class FilterListsSubscribeAllWorker extends Worker {
     public static final String UNIQUE_WORK_NAME = "filterlists_subscribe_all";
 
     private static final int NOTIFICATION_ID = 42;
+    // WorkManager removes the untagged foreground notification when an attempt ends.
+    static final String RESULT_NOTIFICATION_TAG = "filterlists-result";
+    private static final Object RETRY_ALERT_LOCK = new Object();
 
     private static final String PREFS = "filterlists_cache";
     private static final String KEY_URL_PREFIX = "listUrl_";
@@ -112,17 +115,23 @@ public class FilterListsSubscribeAllWorker extends Worker {
     }
 
     public static boolean prepareForNewRun(@NonNull Context context) {
-        return sDependencies.getCachePreferences(context.getApplicationContext())
-                .edit()
-                .putBoolean(KEY_CANCEL_REQUESTED, false)
-                .commit();
+        return setCancellationRequested(context, false);
     }
 
     public static boolean requestCancel(@NonNull Context context) {
-        return sDependencies.getCachePreferences(context.getApplicationContext())
-                .edit()
-                .putBoolean(KEY_CANCEL_REQUESTED, true)
-                .commit();
+        return setCancellationRequested(context, true);
+    }
+
+    private static boolean setCancellationRequested(Context context, boolean cancelled) {
+        synchronized (RETRY_ALERT_LOCK) {
+            boolean saved = sDependencies.getCachePreferences(context.getApplicationContext())
+                    .edit()
+                    .putBoolean(KEY_CANCEL_REQUESTED, cancelled)
+                    .commit();
+            NotificationManager manager = context.getSystemService(NotificationManager.class);
+            if (saved && manager != null) manager.cancel(RESULT_NOTIFICATION_TAG, NOTIFICATION_ID);
+            return saved;
+        }
     }
 
     /**
@@ -156,6 +165,7 @@ public class FilterListsSubscribeAllWorker extends Worker {
         SharedPreferences prefs = dependencies.getCachePreferences(context);
 
         try {
+            notificationManager.cancel(RESULT_NOTIFICATION_TAG, NOTIFICATION_ID);
             // Start as foreground work immediately so Android won't kill it, and so UI can show "Preparing…" instantly.
             setForegroundAsync(new ForegroundInfo(
                     NOTIFICATION_ID,
@@ -175,7 +185,7 @@ public class FilterListsSubscribeAllWorker extends Worker {
                 scopeIds = readScopeIds(prefs, input);
             } catch (IllegalStateException e) {
                 // Never turn an unavailable explicit selection into the entire directory.
-                notificationManager.notify(NOTIFICATION_ID, baseBuilder(context)
+                notificationManager.notify(RESULT_NOTIFICATION_TAG, NOTIFICATION_ID, baseBuilder(context)
                         .setContentTitle(context.getString(
                                 R.string.notification_filterlists_subscribe_all_title))
                         .setContentText("Selection unavailable. Select lists and try again.")
@@ -331,7 +341,7 @@ public class FilterListsSubscribeAllWorker extends Worker {
 
             // Final notification
             notificationManager.notify(
-                    NOTIFICATION_ID,
+                    RESULT_NOTIFICATION_TAG, NOTIFICATION_ID,
                     buildDoneNotification(context, recorder.getSubscribed(), recorder.getAlready(),
                             recorder.getSkippedNoUrl(), recorder.getSkippedUnsupported())
             );
@@ -344,11 +354,17 @@ public class FilterListsSubscribeAllWorker extends Worker {
 
             return Result.success(recorder.finish(false));
         } catch (IOException e) {
-            notificationManager.notify(
-                    NOTIFICATION_ID,
-                    buildErrorNotification(context)
-            );
-            return Result.retry();
+            // Cancel either removes an already-posted alert or wins before the retry check.
+            synchronized (RETRY_ALERT_LOCK) {
+                if (!prefs.getBoolean(KEY_CANCEL_REQUESTED, false)) {
+                    if (!isStopped()) {
+                        notificationManager.notify(RESULT_NOTIFICATION_TAG, NOTIFICATION_ID,
+                                buildErrorNotification(context));
+                    }
+                    return Result.retry();
+                }
+            }
+            return finishCancelled(null, notificationManager, recorder);
         }
     }
 
@@ -980,7 +996,6 @@ public class FilterListsSubscribeAllWorker extends Worker {
         String title = context.getString(R.string.notification_filterlists_subscribe_all_done_title);
         String summaryText = "Added " + subscribed + " | Already " + already + " | No URL "
                 + skippedNoUrl + " | Unsupported " + skippedIncompatible;
-        String text = "Added " + subscribed + " • Already " + already + " • Skipped " + skippedNoUrl;
         return baseBuilder(context)
                 .setContentTitle(title)
                 .setContentText(summaryText)
