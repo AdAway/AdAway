@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Picking a local filter file no longer gives AdAway lasting read access
+  until you save it. Discarding the draft leaves existing permissions alone.
+- Turning a URL schedule off and back on, or deleting and re-adding it,
+  no longer lets an earlier download consume its first scheduled run.
 - A download that finishes after you change a filter schedule no longer counts
   as the first run of the new schedule. Renaming a set keeps its history;
   deleting it while an update is running no longer brings it back.
