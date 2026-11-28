@@ -6,25 +6,35 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Activity;
+import android.app.Instrumentation;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.TextView;
 
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.work.WorkManager;
 
 import org.adaway.AdAwayApplication;
 import org.adaway.R;
+import org.adaway.db.AppDatabase;
+import org.adaway.db.entity.HostsSource;
 import org.adaway.model.source.SourceModel;
+import org.adaway.model.source.SourceUpdateService;
+import org.adaway.testing.DiscoverDirectoryFixture;
 import org.adaway.testing.InstrumentedTestState;
 import org.adaway.ui.home.HomeActivity;
 import org.adaway.ui.hosts.FilterListsSubscribeAllWorker;
+import org.adaway.ui.source.SourceEditActivity;
+import org.adaway.util.AppExecutors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
@@ -33,11 +43,14 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.lang.reflect.Field;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -85,6 +98,123 @@ public class DiscoverRecoveryInstrumentedTest {
         client.set(sourceModel, previousClient);
         prefs.edit().clear().commit();
         InstrumentedTestState.resetForPassiveRootUi(context, "tear down Discover recovery");
+    }
+
+    @Test
+    public void clearedRetryHistoryHidesActionsWithoutEnqueuingWork() throws Exception {
+        assertStaleAction(R.id.filterlistsRetryLastRunButton, R.string.filterlists_retry_last_run_empty, false);
+    }
+
+    @Test
+    public void clearedReviewHistoryHidesActionsWithoutOpeningDialog() throws Exception {
+        assertStaleAction(R.id.filterlistsReviewLastRunButton, R.string.filterlists_last_run_review_empty, false);
+    }
+
+    @Test
+    public void clearedUnsupportedHistoryHidesActionsWithoutResolvingDetails() throws Exception {
+        assertStaleAction(R.id.filterlistsReviewUnsupportedButton,
+                R.string.filterlists_review_unsupported_empty, false);
+    }
+
+    @Test
+    public void successfulReplacementRunInvalidatesAlreadyVisibleReview() throws Exception {
+        assertStaleAction(R.id.filterlistsReviewLastRunButton, R.string.filterlists_last_run_review_empty, true);
+    }
+
+    private void assertStaleAction(int actionId, int feedbackId, boolean successfulReplacement)
+            throws Exception {
+        DiscoverDirectoryFixture.seed(context);
+        assertTrue(prefs.edit()
+                .putString(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOMES,
+                        "SKIPPED_NO_URL\t101\tRegional Ads Safe\t\nSKIPPED_UNSUPPORTED\t102\tRegional Browser Unsupported\t")
+                .putInt(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOME_COUNT, 2)
+                .putInt(FilterListsSubscribeAllWorker.KEY_LAST_RUN_REVIEW_COUNT, 2)
+                .putStringSet(FilterListsSubscribeAllWorker.KEY_LAST_RUN_NO_URL_IDS, Collections.singleton("101"))
+                .putStringSet(FilterListsSubscribeAllWorker.KEY_LAST_RUN_UNSUPPORTED_IDS, Collections.singleton("102"))
+                .commit());
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        Instrumentation.ActivityMonitor editor = inst.addMonitor(SourceEditActivity.class.getName(),
+                new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true);
+        try (ActivityScenario<HomeActivity> scenario = ActivityScenario.launch(HomeActivity.class)) {
+            scenario.onActivity(activity -> activity.getSupportFragmentManager().beginTransaction()
+                    .replace(R.id.nav_fragment_container, new DiscoverFilterListsFragment()).commitNow());
+            waitForUi(scenario, "current directory and all retained actions visible", a -> {
+                RecyclerView rows = a.findViewById(R.id.filterlistsRecyclerView);
+                return a.hasWindowFocus() && rows != null && rows.getAdapter() != null
+                        && rows.getAdapter().getItemCount() == 4
+                        && a.findViewById(R.id.filterlistsReviewLastRunButton).isShown()
+                        && a.findViewById(R.id.filterlistsRetryLastRunButton).isShown()
+                        && a.findViewById(R.id.filterlistsReviewUnsupportedButton).isShown();
+            });
+            CountDownLatch databaseReady = new CountDownLatch(1);
+            AppDatabase.getInstance(context).getOpenHelper().getWritableDatabase();
+            AppExecutors.getInstance().diskIO().execute(databaseReady::countDown);
+            assertTrue(databaseReady.await(10, TimeUnit.SECONDS));
+            Set<Integer> members = sourceIds();
+            scenario.onActivity(a -> {
+                View button = a.findViewById(actionId);
+                // Change only the retained result, after render and in the same UI turn as the tap.
+                SharedPreferences.Editor history = prefs.edit()
+                        .remove(FilterListsSubscribeAllWorker.KEY_LAST_RUN_NO_URL_IDS)
+                        .remove(FilterListsSubscribeAllWorker.KEY_LAST_RUN_UNSUPPORTED_IDS)
+                        .remove(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOME_COUNT)
+                        .remove(FilterListsSubscribeAllWorker.KEY_LAST_RUN_REVIEW_COUNT)
+                        .remove(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOMES);
+                if (successfulReplacement) {
+                    history.putString(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOMES,
+                                    "ALREADY\t103\tRegional German Safe\t")
+                            .putInt(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOME_COUNT, 1)
+                            .putInt(FilterListsSubscribeAllWorker.KEY_LAST_RUN_REVIEW_COUNT, 0)
+                            .putStringSet(FilterListsSubscribeAllWorker.KEY_LAST_RUN_NO_URL_IDS, Collections.emptySet())
+                            .putStringSet(FilterListsSubscribeAllWorker.KEY_LAST_RUN_UNSUPPORTED_IDS, Collections.emptySet());
+                }
+                history.apply();
+                assertTrue(button.isShown() && button.isEnabled() && button.performClick());
+            });
+            waitForUi(scenario, context.getString(feedbackId), a -> {
+                TextView snack = a.findViewById(com.google.android.material.R.id.snackbar_text);
+                return a.hasWindowFocus() && snack != null && snack.isShown()
+                        && context.getString(feedbackId).contentEquals(snack.getText());
+            });
+            scenario.onActivity(a -> {
+                assertTrue("Empty recovery must not open a dialog", a.hasWindowFocus());
+                assertTrue(a.findViewById(R.id.filterlistsRecyclerView).isShown());
+                for (int id : new int[]{R.id.filterlistsLastRunActions, R.id.filterlistsReviewLastRunButton,
+                        R.id.filterlistsRetryLastRunButton, R.id.filterlistsReviewUnsupportedButton}) {
+                    assertEquals(View.GONE, a.findViewById(id).getVisibility());
+                }
+            });
+            assertEquals(0, editor.getHits());
+            assertEquals(0, requestedId.get());
+            assertEquals(members, sourceIds());
+            for (String name : new String[]{FilterListsSubscribeAllWorker.UNIQUE_WORK_NAME,
+                    SourceUpdateService.WORK_NAME_NOW}) {
+                assertTrue("Unexpected work: " + name, WorkManager.getInstance(context)
+                        .getWorkInfosForUniqueWork(name).get(10, TimeUnit.SECONDS).isEmpty());
+            }
+        } finally {
+            inst.removeMonitor(editor);
+        }
+    }
+
+    private Set<Integer> sourceIds() {
+        Set<Integer> ids = new HashSet<>();
+        for (HostsSource source : AppDatabase.getInstance(context).hostsSourceDao().getAll()) {
+            ids.add(source.getId());
+        }
+        return ids;
+    }
+
+    private static void waitForUi(ActivityScenario<HomeActivity> scenario, String description,
+            Predicate<HomeActivity> condition) {
+        AtomicBoolean ready = new AtomicBoolean();
+        long deadline = SystemClock.elapsedRealtime() + 10000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            scenario.onActivity(a -> ready.set(condition.test(a)));
+            if (ready.get()) return;
+            SystemClock.sleep(25);
+        }
+        throw new AssertionError("Timed out waiting for " + description);
     }
 
     @Test

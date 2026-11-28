@@ -11,19 +11,17 @@ import java.util.Set;
  * Impact summary for applying a saved filter profile to the currently available sources.
  */
 public final class FilterProfileDiff {
-    private final int enableCount;
-    private final int disableCount;
-    private final int keepEnabledCount;
-    private final int missingCount;
-    private final int targetCount;
+    private final Set<String> enable;
+    private final Set<String> disable;
+    private final Set<String> keepEnabled;
+    private final Set<String> missing;
 
-    private FilterProfileDiff(int enableCount, int disableCount, int keepEnabledCount,
-            int missingCount, int targetCount) {
-        this.enableCount = enableCount;
-        this.disableCount = disableCount;
-        this.keepEnabledCount = keepEnabledCount;
-        this.missingCount = missingCount;
-        this.targetCount = targetCount;
+    private FilterProfileDiff(Set<String> enable, Set<String> disable, Set<String> keepEnabled,
+            Set<String> missing) {
+        this.enable = enable;
+        this.disable = disable;
+        this.keepEnabled = keepEnabled;
+        this.missing = missing;
     }
 
     @NonNull
@@ -33,65 +31,69 @@ public final class FilterProfileDiff {
         Set<String> target = copyOf(targetProfileUrls);
         Set<String> available = copyOf(availableUrls);
 
-        int enable = 0;
-        int disable = 0;
-        int keepEnabled = 0;
+        Set<String> enable = new HashSet<>();
+        Set<String> disable = new HashSet<>();
+        Set<String> keepEnabled = new HashSet<>();
         for (String url : available) {
             boolean enabled = current.contains(url);
             boolean targetEnabled = target.contains(url);
             if (!enabled && targetEnabled) {
-                enable++;
+                enable.add(url);
             } else if (enabled && !targetEnabled) {
-                disable++;
+                disable.add(url);
             } else if (enabled) {
-                keepEnabled++;
+                keepEnabled.add(url);
             }
         }
 
         Set<String> missing = new HashSet<>(target);
         missing.removeAll(available);
-        return new FilterProfileDiff(enable, disable, keepEnabled, missing.size(),
-                target.size());
+        return new FilterProfileDiff(enable, disable, keepEnabled, missing);
+    }
+
+    boolean hasSameImpact(FilterProfileDiff other) {
+        return enable.equals(other.enable) && disable.equals(other.disable)
+                && keepEnabled.equals(other.keepEnabled) && missing.equals(other.missing);
     }
 
     public int getEnableCount() {
-        return this.enableCount;
+        return enable.size();
     }
 
     public int getDisableCount() {
-        return this.disableCount;
+        return disable.size();
     }
 
     public int getUnchangedCount() {
-        return this.keepEnabledCount;
+        return keepEnabled.size();
     }
 
     public int getKeepEnabledCount() {
-        return this.keepEnabledCount;
+        return keepEnabled.size();
     }
 
     public int getMissingCount() {
-        return this.missingCount;
+        return missing.size();
     }
 
     public boolean isEmptyProfile() {
-        return this.targetCount == 0;
+        return enable.isEmpty() && keepEnabled.isEmpty() && missing.isEmpty();
     }
 
     public boolean isMissingOnlyProfile() {
-        return this.targetCount > 0 && this.missingCount == this.targetCount;
+        return !missing.isEmpty() && enable.isEmpty() && keepEnabled.isEmpty();
     }
 
     public boolean hasChanges() {
-        return this.enableCount > 0 || this.disableCount > 0;
+        return !enable.isEmpty() || !disable.isEmpty();
     }
 
     public boolean weakensProtection() {
-        return this.disableCount > 0;
+        return !disable.isEmpty();
     }
 
     public boolean disablesAllEnabledSources() {
-        return this.disableCount > 0 && this.enableCount == 0 && this.keepEnabledCount == 0;
+        return !disable.isEmpty() && enable.isEmpty() && keepEnabled.isEmpty();
     }
 
     @NonNull

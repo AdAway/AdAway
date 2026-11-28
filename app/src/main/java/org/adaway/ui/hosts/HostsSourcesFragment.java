@@ -22,6 +22,7 @@ package org.adaway.ui.hosts;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.Menu;
@@ -423,52 +424,56 @@ public class HostsSourcesFragment extends Fragment implements HostsSourcesViewCa
             return;
         }
         Set<String> targetUrls = FilterSetStore.getSetUrls(appCtx, name);
-        FilterProfileDiff diff = FilterProfileDiff.resolve(
-                getEnabledSourceUrls(), targetUrls, getAvailableSourceUrls());
-        if (diff.isEmptyProfile()) {
-            showEmptyFilterSetConfirmation(name, targetUrls, diff);
-            return;
-        }
-        if (diff.isMissingOnlyProfile()) {
-            showMissingOnlyFilterSetConfirmation(name, targetUrls, diff);
-            return;
-        }
-        if (!diff.hasChanges() && diff.getMissingCount() == 0) {
-            boolean active = name.equals(FilterSetStore.getActiveProfile(appCtx));
-            showNoChangeFilterSetDialog(name, targetUrls, active);
-            return;
-        }
-        showApplyFilterSetConfirmation(name, targetUrls, diff);
+        applyFilterSet(name, targetUrls);
     }
 
-    private void showEmptyFilterSetConfirmation(
-            @NonNull String name, @NonNull Set<String> targetUrls,
-            @NonNull FilterProfileDiff diff) {
+    private void applyFilterSet(@NonNull String name, @NonNull Set<String> enabledUrls) {
+        Context appCtx = requireContext().getApplicationContext();
+        // Both the first confirmation and any retry belong to the set that was previewed.
+        String id = FilterSetStore.getSetIdForDisplayName(appCtx, name);
+        FilterProfileDiff diff = selectionImpact(lastSources, enabledUrls);
+        boolean active = name.equals(FilterSetStore.getActiveProfile(appCtx));
+        boolean exact = !diff.hasChanges() && diff.getMissingCount() == 0;
+        if (exact && (active || !diff.isEmptyProfile())) {
+            showNoChangeFilterSetDialog(name, active, (dialog, which) ->
+                    applyConfirmedFilterSet(name, enabledUrls, id, diff, true));
+            return;
+        }
+        DialogInterface.OnClickListener confirm = (dialog, which) ->
+                applyConfirmedFilterSet(name, enabledUrls, id, diff, false);
+        if (diff.isEmptyProfile()) {
+            showEmptyFilterSetConfirmation(diff, confirm);
+        } else if (diff.isMissingOnlyProfile()) {
+            showMissingOnlyFilterSetConfirmation(diff, confirm);
+        } else {
+            showApplyFilterSetConfirmation(name, diff, confirm);
+        }
+    }
+
+    private void showEmptyFilterSetConfirmation(@NonNull FilterProfileDiff diff,
+            DialogInterface.OnClickListener confirm) {
         new androidx.appcompat.app.AlertDialog.Builder(requireContext())
                 .setTitle(R.string.filter_set_apply_empty_title)
                 .setMessage(getString(R.string.filter_set_apply_empty_message,
                         diff.getDisableCount()))
-                .setPositiveButton(R.string.checkbox_list_context_apply,
-                        (dialog, which) -> applyFilterSet(name, targetUrls))
+                .setPositiveButton(R.string.checkbox_list_context_apply, confirm)
                 .setNegativeButton(R.string.button_cancel, null)
                 .show();
     }
 
-    private void showMissingOnlyFilterSetConfirmation(
-            @NonNull String name, @NonNull Set<String> targetUrls,
-            @NonNull FilterProfileDiff diff) {
+    private void showMissingOnlyFilterSetConfirmation(@NonNull FilterProfileDiff diff,
+            DialogInterface.OnClickListener confirm) {
         new androidx.appcompat.app.AlertDialog.Builder(requireContext())
                 .setTitle(R.string.filter_set_apply_missing_only_title)
                 .setMessage(getString(R.string.filter_set_apply_missing_only_message,
                         diff.getDisableCount()))
-                .setPositiveButton(R.string.checkbox_list_context_apply,
-                        (dialog, which) -> applyFilterSet(name, targetUrls))
+                .setPositiveButton(R.string.checkbox_list_context_apply, confirm)
                 .setNegativeButton(R.string.button_cancel, null)
                 .show();
     }
 
-    private void showNoChangeFilterSetDialog(
-            @NonNull String name, @NonNull Set<String> targetUrls, boolean active) {
+    private void showNoChangeFilterSetDialog(@NonNull String name, boolean active,
+            DialogInterface.OnClickListener confirm) {
         androidx.appcompat.app.AlertDialog.Builder builder =
                 new androidx.appcompat.app.AlertDialog.Builder(requireContext())
                         .setTitle(R.string.filter_set_apply_no_change_title)
@@ -478,21 +483,18 @@ public class HostsSourcesFragment extends Fragment implements HostsSourcesViewCa
         if (active) {
             builder.setPositiveButton(R.string.button_close, null);
         } else {
-            builder.setPositiveButton(R.string.filter_set_apply_set_active_button,
-                    (dialog, which) -> applyFilterSet(name, targetUrls))
+            builder.setPositiveButton(R.string.filter_set_apply_set_active_button, confirm)
                     .setNegativeButton(R.string.button_cancel, null);
         }
         builder.show();
     }
 
-    private void showApplyFilterSetConfirmation(
-            @NonNull String name, @NonNull Set<String> targetUrls,
-            @NonNull FilterProfileDiff diff) {
+    private void showApplyFilterSetConfirmation(@NonNull String name,
+            @NonNull FilterProfileDiff diff, DialogInterface.OnClickListener confirm) {
         new androidx.appcompat.app.AlertDialog.Builder(requireContext())
                 .setTitle(getString(R.string.filter_set_apply_preview_title, name))
                 .setMessage(buildApplyFilterSetPreviewMessage(diff))
-                .setPositiveButton(R.string.checkbox_list_context_apply,
-                        (dialog, which) -> applyFilterSet(name, targetUrls))
+                .setPositiveButton(R.string.checkbox_list_context_apply, confirm)
                 .setNegativeButton(R.string.button_cancel, null)
                 .show();
     }
@@ -516,35 +518,20 @@ public class HostsSourcesFragment extends Fragment implements HostsSourcesViewCa
     }
 
     @NonNull
-    private Set<String> getEnabledSourceUrls() {
-        Set<String> enabledUrls = new HashSet<>();
-        for (HostsSource source : lastSources) {
-            if (source.getId() != HostsSource.USER_SOURCE_ID && source.isEnabled() &&
-                    source.getUrl() != null) {
-                enabledUrls.add(source.getUrl());
-            }
-        }
-        return enabledUrls;
-    }
-
-    @NonNull
-    private Set<String> getAvailableSourceUrls() {
+    private static FilterProfileDiff selectionImpact(List<HostsSource> sources, Set<String> target) {
         Set<String> availableUrls = new HashSet<>();
-        for (HostsSource source : lastSources) {
+        Set<String> enabledUrls = new HashSet<>();
+        for (HostsSource source : sources) {
             if (source.getId() != HostsSource.USER_SOURCE_ID && source.getUrl() != null) {
                 availableUrls.add(source.getUrl());
+                if (source.isEnabled()) enabledUrls.add(source.getUrl());
             }
         }
-        return availableUrls;
-    }
-
-    private void applyFilterSet(@NonNull String name, @NonNull Set<String> enabledUrls) {
-        String confirmedId = FilterSetStore.getSetIdForDisplayName(requireContext(), name);
-        applyConfirmedFilterSet(name, enabledUrls, confirmedId);
+        return FilterProfileDiff.resolve(enabledUrls, target, availableUrls);
     }
 
     private void applyConfirmedFilterSet(@NonNull String name, @NonNull Set<String> enabledUrls,
-            @Nullable String confirmedId) {
+            @Nullable String confirmedId, FilterProfileDiff reviewed, boolean identityOnly) {
         Context appCtx = requireContext().getApplicationContext();
         View status = coordinatorLayout.findViewById(R.id.filter_set_apply_status);
         TextView message = status.findViewById(R.id.filter_set_apply_message);
@@ -559,15 +546,17 @@ public class HostsSourcesFragment extends Fragment implements HostsSourcesViewCa
 
         AppExecutors executors = AppExecutors.getInstance();
         HostsSourcesViewModel owner = mViewModel;
-        submitConfirmedFilterSet(appCtx, owner, name, enabledUrls, confirmedId, executors.diskIO())
+        submitConfirmedFilterSet(appCtx, owner, name, enabledUrls, confirmedId, reviewed, identityOnly,
+                executors.diskIO())
                 .whenCompleteAsync((refusalMessage, failure) -> {
-            owner.savedSetSelectionFinished();
+            if (!identityOnly) owner.savedSetSelectionFinished();
             if (failure != null) timber.log.Timber.w(failure, "Could not apply saved filter set.");
             if (!status.isAttachedToWindow() || status.getTag() != request) return;
             status.setTag(null);
             if (failure != null) {
                 message.setText(R.string.notification_configuration_failed);
-                retry.setOnClickListener(v -> applyConfirmedFilterSet(name, enabledUrls, confirmedId));
+                retry.setOnClickListener(v ->
+                        applyConfirmedFilterSet(name, enabledUrls, confirmedId, reviewed, identityOnly));
                 retry.setVisibility(View.VISIBLE);
             } else if (refusalMessage != 0) {
                 message.setText(refusalMessage);
@@ -581,32 +570,47 @@ public class HostsSourcesFragment extends Fragment implements HostsSourcesViewCa
     static CompletableFuture<Integer> submitConfirmedFilterSet(Context appCtx,
             HostsSourcesViewModel owner, String name, Set<String> enabledUrls,
             @Nullable String confirmedId, java.util.concurrent.Executor disk) {
-        owner.beginSavedSetSelection();
+        return submitConfirmedFilterSet(appCtx, owner, name, enabledUrls, confirmedId, null, false, disk);
+    }
+
+    private static CompletableFuture<Integer> submitConfirmedFilterSet(Context appCtx,
+            HostsSourcesViewModel owner, String name, Set<String> enabledUrls,
+            @Nullable String confirmedId, @Nullable FilterProfileDiff reviewed, boolean identityOnly,
+            java.util.concurrent.Executor disk) {
+        if (!identityOnly) owner.beginSavedSetSelection();
         try {
             return CompletableFuture.supplyAsync(() -> {
                 boolean committed = false;
                 try {
-                    // Manage can rename, delete or replace a set while a retry is waiting on disk IO.
-                    if (confirmedId == null
-                            || !confirmedId.equals(FilterSetStore.getSetIdForDisplayName(appCtx, name))
-                            || !FilterSetStore.hasSetUrls(appCtx, name)) {
-                        return R.string.filter_set_missing;
+                    if (confirmedId == null) return R.string.filter_set_missing;
+                    AppDatabase db = AppDatabase.getInstance(appCtx);
+                    HostsSourceDao dao = db.hostsSourceDao();
+                    db.beginTransaction();
+                    try {
+                        int error = FilterSetStore.confirmedProfileError(appCtx, name, confirmedId, enabledUrls);
+                        if (error != 0) return error;
+                        if (reviewed != null && !reviewed.hasSameImpact(
+                                selectionImpact(dao.getAll(), enabledUrls))) {
+                            return R.string.filter_set_changed_since_preview;
+                        }
+                        if (!identityOnly) dao.applySourceSelections(enabledUrls);
+                        // Manage does not wait for source/rule writes. Refuse and roll them back
+                        // if an edit won before this decision, including on the identity-only path.
+                        error = FilterSetStore.confirmedProfileError(appCtx, name, confirmedId, enabledUrls);
+                        if (error != 0) return error;
+                        db.setTransactionSuccessful();
+                    } finally {
+                        db.endTransaction();
                     }
-                    if (!enabledUrls.equals(FilterSetStore.getSetUrls(appCtx, name))) {
-                        return R.string.filter_set_changed_since_preview;
-                    }
-                    HostsSourceDao dao = AppDatabase.getInstance(appCtx).hostsSourceDao();
-                    dao.applySourceSelections(enabledUrls);
-                    committed = true;
-                    FilterSetStore.setActiveProfile(appCtx, name);
-                    FilterSetUpdateService.enable(appCtx);
+                    committed = !identityOnly;
+                    FilterSetStore.activateCommittedProfile(appCtx, confirmedId, enabledUrls);
                     return 0;
                 } finally {
-                    owner.finishSavedSetSelection(committed);
+                    if (!identityOnly) owner.finishSavedSetSelection(committed);
                 }
             }, disk);
         } catch (java.util.concurrent.RejectedExecutionException error) {
-            owner.finishSavedSetSelection(false);
+            if (!identityOnly) owner.finishSavedSetSelection(false);
             CompletableFuture<Integer> apply = new CompletableFuture<>();
             apply.completeExceptionally(error);
             return apply;

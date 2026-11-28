@@ -9,6 +9,8 @@ import android.content.SharedPreferences;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.adaway.R;
+
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -175,7 +177,8 @@ public final class FilterSetStore {
         return names;
     }
 
-    public static void saveSet(@NonNull Context context, @NonNull String name, @NonNull Set<String> urls) {
+    public static synchronized void saveSet(@NonNull Context context, @NonNull String name,
+            @NonNull Set<String> urls) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         String displayName = normalizeActiveProfile(name);
         String id = resolveOrCreateSetId(prefs, displayName);
@@ -187,7 +190,7 @@ public final class FilterSetStore {
     }
 
     /** Save a confirmed selection and its schedule together without changing active identity. */
-    static void saveScheduledSet(@NonNull Context context, @NonNull String name,
+    static synchronized void saveScheduledSet(@NonNull Context context, @NonNull String name,
             @NonNull Set<String> urls, int schedule, int weekdayIso, int hour24, int minute) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         String displayName = normalizeActiveProfile(name);
@@ -211,7 +214,7 @@ public final class FilterSetStore {
         new BackupManager(context).dataChanged();
     }
 
-    public static boolean renameSet(
+    public static synchronized boolean renameSet(
             @NonNull Context context, @NonNull String oldName, @NonNull String newName) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         String id = resolveSetId(prefs, oldName);
@@ -244,7 +247,7 @@ public final class FilterSetStore {
         return true;
     }
 
-    public static boolean deleteSet(@NonNull Context context, @NonNull String name) {
+    public static synchronized boolean deleteSet(@NonNull Context context, @NonNull String name) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         String id = resolveSetId(prefs, name);
         if (id == null || isReservedProfileId(id)) {
@@ -331,6 +334,23 @@ public final class FilterSetStore {
         return id != null && name.equals(getProfileDisplayName(prefs, id)) ? id : null;
     }
 
+    // This monitor orders preference changes only; the caller never holds it while doing Room work.
+    static synchronized int confirmedProfileError(Context context, String name,
+            @NonNull String id, Set<String> urls) {
+        if (!id.equals(getSetIdForDisplayName(context, name))
+                || !hasSetUrls(context, name)) return R.string.filter_set_missing;
+        return urls.equals(getSetUrls(context, name)) ? 0 : R.string.filter_set_changed_since_preview;
+    }
+
+    static synchronized void activateCommittedProfile(Context context, String id, Set<String> urls) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
+        String name = getProfileDisplayName(prefs, id);
+        // A Manage edit after acceptance is ordered after the selection. Follow a rename by ID;
+        // deletion or changed membership leaves a custom selection, never a name-based replacement.
+        setActiveProfile(context, name != null && confirmedProfileError(context, name, id, urls) == 0
+                ? name : PROFILE_CUSTOM);
+    }
+
     public static boolean hasSetUrls(@NonNull Context context, @NonNull String name) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         String id = resolveSetId(prefs, name);
@@ -356,7 +376,7 @@ public final class FilterSetStore {
         setActiveProfile(context, PROFILE_CUSTOM);
     }
 
-    public static void setActiveProfile(@NonNull Context context, @NonNull String profile) {
+    public static synchronized void setActiveProfile(@NonNull Context context, @NonNull String profile) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         String displayName = normalizeActiveProfile(profile);
         String id = resolveSetId(prefs, displayName);
@@ -646,7 +666,7 @@ public final class FilterSetStore {
         return profileValueKey(prefix, id);
     }
 
-    private static void migrateLegacySets(@NonNull SharedPreferences prefs) {
+    private static synchronized void migrateLegacySets(@NonNull SharedPreferences prefs) {
         Set<String> legacyNames = prefs.getStringSet(KEY_SET_NAMES, null);
         String activeProfile = prefs.getString(KEY_ACTIVE_PROFILE, null);
         if ((legacyNames == null || legacyNames.isEmpty())
@@ -749,7 +769,7 @@ public final class FilterSetStore {
     }
 
     @NonNull
-    private static String resolveOrCreateSetId(@NonNull SharedPreferences prefs,
+    private static synchronized String resolveOrCreateSetId(@NonNull SharedPreferences prefs,
             @NonNull String name) {
         migrateLegacySets(prefs);
         String displayName = normalizeActiveProfile(name);

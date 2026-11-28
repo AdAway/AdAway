@@ -1317,9 +1317,7 @@ public class DiscoverFilterListsFragment extends Fragment {
         SharedPreferences prefs = requireContext().getApplicationContext()
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String outcomes = prefs.getString(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOMES, "");
-        boolean hasReview = prefs.getInt(
-                FilterListsSubscribeAllWorker.KEY_LAST_RUN_REVIEW_COUNT, 0) > 0
-                && outcomes != null && !outcomes.isEmpty();
+        boolean hasReview = hasLastRunReview(prefs, outcomes);
         boolean hasRetry = readLastRunNoUrlIds(prefs).length > 0;
         boolean hasUnsupported = readLastRunUnsupportedIds(prefs).length > 0;
         boolean showActions = allowed && (hasReview || hasRetry || hasUnsupported);
@@ -1332,12 +1330,17 @@ public class DiscoverFilterListsFragment extends Fragment {
                 hasUnsupported ? View.VISIBLE : View.GONE);
     }
 
+    private static boolean hasLastRunReview(SharedPreferences prefs, @Nullable String outcomes) {
+        return prefs.getInt(FilterListsSubscribeAllWorker.KEY_LAST_RUN_REVIEW_COUNT, 0) > 0
+                && outcomes != null && !outcomes.isEmpty();
+    }
+
     private void showLastRunReviewDialog() {
         if (binding == null) return;
         SharedPreferences prefs = requireContext().getApplicationContext()
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String outcomes = prefs.getString(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOMES, "");
-        if (outcomes == null || outcomes.isEmpty()) {
+        if (!hasLastRunReview(prefs, outcomes)) {
             showSnackbar(getString(R.string.filterlists_last_run_review_empty));
             refreshLastRunReviewAction(true);
             return;
@@ -1421,6 +1424,7 @@ public class DiscoverFilterListsFragment extends Fragment {
         List<FilterListsDirectoryApi.ListSummary> summaries = findSummariesByIds(unsupportedIds);
         if (summaries.isEmpty()) {
             showSnackbar(getString(R.string.filterlists_review_unsupported_not_loaded));
+            refreshLastRunReviewAction(true);
             return;
         }
 
