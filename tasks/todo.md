@@ -23,6 +23,10 @@ Later non-root fixes and cross-app DNS results are in the
 They are not in that public APK.
 The [13.5.9b local candidate report](audit-2026-11-25/deep-signoff/candidate-13.5.9b.md)
 tracks the signed successor and the schedule regressions separately from public delivery.
+The [local 13.5.10b follow-up](audit-2026-11-25/deep-signoff/post9b-ownership.md)
+closes the two 9b follow-ups and a restored-file rename regression. See the
+[general filter and browsing check](audit-2026-11-25/deep-signoff/general-url-browser-9b.md)
+for the signed APK upgrade, list retention and actual DNS answers.
 For later builds, see [GitHub Releases](https://github.com/stevesolun/AdAway/releases).
 Post-release file and interaction checks: [post-beta review](audit-2026-11-25/validation.md#post-beta-review).
 Finding and fix status: [bug register](audit-2026-11-25/bugs.csv).
