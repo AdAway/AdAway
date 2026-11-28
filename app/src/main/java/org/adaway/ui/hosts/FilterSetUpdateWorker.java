@@ -58,17 +58,19 @@ public class FilterSetUpdateWorker extends Worker {
             dueSourceUrls.addAll(set.urls());
         }
 
-        Map<String, FilterSetStore.ScheduleSnapshot> dueIndividualSchedules = new LinkedHashMap<>();
+        List<SourceScheduleStore.DueSchedule> dueIndividualSchedules = new ArrayList<>();
         Map<String, HostsSource> enabledSourcesByUrl = new LinkedHashMap<>();
         for (HostsSource src : dao.getAll()) {
             if (src.getId() == HostsSource.USER_SOURCE_ID) continue;
             if (!src.isEnabled()) continue;
             String url = src.getUrl();
             enabledSourcesByUrl.put(url, src);
-            FilterSetStore.ScheduleSnapshot schedule = SourceScheduleStore.due(context, url, now);
-            if (schedule != null) dueIndividualSchedules.put(url, schedule);
+            SourceScheduleStore.DueSchedule schedule = SourceScheduleStore.due(context, url, now);
+            if (schedule != null) {
+                dueIndividualSchedules.add(schedule);
+                dueSourceUrls.add(url);
+            }
         }
-        dueSourceUrls.addAll(dueIndividualSchedules.keySet());
 
         // Global schedule (default daily, configurable)
         FilterSetStore.ScheduleSnapshot global = FilterSetStore.dueGlobal(context, now);
@@ -126,7 +128,9 @@ public class FilterSetUpdateWorker extends Worker {
         for (FilterSetStore.DueSet set : dueSets) {
             FilterSetStore.completeDueSet(context, set, now);
         }
-        dueIndividualSchedules.forEach((url, schedule) -> SourceScheduleStore.complete(context, url, schedule, now));
+        for (SourceScheduleStore.DueSchedule schedule : dueIndividualSchedules) {
+            SourceScheduleStore.complete(context, schedule, now);
+        }
 
         if (globalScheduleDue) {
             FilterSetStore.completeGlobal(context, global, now);

@@ -12,6 +12,9 @@ import androidx.annotation.Nullable;
 
 import org.adaway.ui.hosts.FilterSetStore.ScheduleSnapshot;
 
+import java.util.Objects;
+import java.util.UUID;
+
 /** User edits to URL schedules, shared by the source editor and schedule manager. */
 public final class SourceScheduleStore {
     static final String KEY_SCHEDULE_PREFIX = "schedule_url_";
@@ -19,6 +22,7 @@ public final class SourceScheduleStore {
     static final String KEY_HOUR_PREFIX = "hour_url_";
     static final String KEY_MINUTE_PREFIX = "minute_url_";
     static final String KEY_WEEKDAY_PREFIX = "weekday_url_";
+    private static final String KEY_EDIT_TOKEN_PREFIX = "edit_token_url_";
 
     private SourceScheduleStore() {}
 
@@ -38,11 +42,15 @@ public final class SourceScheduleStore {
             }
             return;
         }
-        prefs.edit().putInt(KEY_SCHEDULE_PREFIX + url, schedule)
+        SharedPreferences.Editor edit = prefs.edit().putInt(KEY_SCHEDULE_PREFIX + url, schedule)
                 .putInt(KEY_WEEKDAY_PREFIX + url, weekday)
                 .putInt(KEY_HOUR_PREFIX + url, hour)
                 .putInt(KEY_MINUTE_PREFIX + url, minute)
-                .remove(KEY_LAST_RUN_PREFIX + url).apply();
+                .remove(KEY_LAST_RUN_PREFIX + url);
+        // Only active schedules need identity. A fresh token distinguishes even a delete/re-add.
+        if (schedule == SCHEDULE_OFF) edit.remove(KEY_EDIT_TOKEN_PREFIX + url);
+        else edit.putString(KEY_EDIT_TOKEN_PREFIX + url, UUID.randomUUID().toString());
+        edit.apply();
         new BackupManager(context).dataChanged();
     }
 
@@ -55,16 +63,22 @@ public final class SourceScheduleStore {
                 prefs.getInt(KEY_MINUTE_PREFIX + url, 0), prefs.getLong(KEY_LAST_RUN_PREFIX + url, 0L));
     }
 
+    public record DueSchedule(String url, ScheduleSnapshot schedule, @Nullable String editToken) {}
+
     @Nullable
-    public static synchronized ScheduleSnapshot due(Context context, String url, long now) {
+    public static synchronized DueSchedule due(Context context, String url, long now) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_SOURCE_SCHEDULES, Context.MODE_PRIVATE);
         ScheduleSnapshot run = snapshot(prefs, url);
-        return run != null && run.isDue(now) ? run : null;
+        if (run == null || !run.isDue(now)) return null;
+        // Legacy schedules have no token until their first effective edit.
+        return new DueSchedule(url, run, prefs.getString(KEY_EDIT_TOKEN_PREFIX + url, null));
     }
 
-    public static synchronized void complete(Context context, String url, ScheduleSnapshot run, long now) {
+    public static synchronized void complete(Context context, DueSchedule run, long now) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_SOURCE_SCHEDULES, Context.MODE_PRIVATE);
-        if (run.equals(snapshot(prefs, url))) {
+        String url = run.url();
+        if (run.schedule().equals(snapshot(prefs, url))
+                && Objects.equals(run.editToken(), prefs.getString(KEY_EDIT_TOKEN_PREFIX + url, null))) {
             prefs.edit().putLong(KEY_LAST_RUN_PREFIX + url, now).apply();
         }
     }
@@ -74,7 +88,7 @@ public final class SourceScheduleStore {
         boolean scheduled = prefs.getInt(KEY_SCHEDULE_PREFIX + url, SCHEDULE_OFF) != SCHEDULE_OFF;
         prefs.edit().remove(KEY_SCHEDULE_PREFIX + url).remove(KEY_WEEKDAY_PREFIX + url)
                 .remove(KEY_HOUR_PREFIX + url).remove(KEY_MINUTE_PREFIX + url)
-                .remove(KEY_LAST_RUN_PREFIX + url).apply();
+                .remove(KEY_LAST_RUN_PREFIX + url).remove(KEY_EDIT_TOKEN_PREFIX + url).apply();
         if (scheduled) new BackupManager(context).dataChanged();
     }
 }

@@ -27,6 +27,7 @@ import org.adaway.model.source.SourceModel;
 import org.adaway.model.vpn.VpnModel;
 import org.adaway.testing.InstrumentedTestState;
 import org.adaway.ui.source.SourceScheduleStore;
+import org.adaway.ui.source.SourceScheduleTestSupport;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -35,8 +36,11 @@ import org.junit.runner.RunWith;
 import java.lang.reflect.Field;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -137,6 +141,69 @@ public class ScheduleCompletionScopeInstrumentedTest {
         assertFalse("Old retrieval stamped the edited URL", urls.contains(key));
     }
 
+    @Test public void firstDownloadOffThenIdenticalOnDoesNotCreditReplacement() throws Exception {
+        checkFirstDownloadReplacement(() -> {
+            SourceScheduleStore.save(app, EDITED, SCHEDULE_OFF, 1, 0, 0);
+            assertEquals(SCHEDULE_OFF, urls.getInt("schedule_url_" + EDITED, -1));
+            SourceScheduleStore.save(app, EDITED, SCHEDULE_DAILY, 1, 0, 0);
+        });
+    }
+
+    @Test public void firstDownloadDeleteThenReaddDoesNotCreditReplacement() throws Exception {
+        checkFirstDownloadReplacement(() -> {
+            HostsSource old = dao.getByUrl(EDITED).orElseThrow();
+            SourceScheduleTestSupport.deleteScheduledSource(app, dao, old);
+            for (String key : urls.getAll().keySet()) {
+                assertFalse("Deleted URL retained " + key, key.endsWith(EDITED));
+            }
+            seedDueUrl(EDITED, 0L);
+            assertTrue("Expected a replacement Room row",
+                    old.getId() != dao.getByUrl(EDITED).orElseThrow().getId());
+        });
+    }
+
+    private void checkFirstDownloadReplacement(Runnable replace) throws Exception {
+        seedDueUrl(EDITED, 0L);
+        insertEnabledSource(CONTROL);
+        // A never-run URL is due immediately. Keep its next weekly slot away from the retry.
+        int weekday = ZonedDateTime.now().plusDays(3).getDayOfWeek().getValue();
+        SourceScheduleStore.save(app, CONTROL, SCHEDULE_WEEKLY, weekday, 0, 0);
+        long started = withHeldRetrieval(false, () -> {
+            assertEquals(-1L, urlClock(CONTROL));
+            assertEquals(-1L, urlClock(EDITED));
+            replace.run();
+            assertEquals(SCHEDULE_DAILY, urls.getInt("schedule_url_" + EDITED, -1));
+            assertEquals(-1L, urlClock(EDITED));
+        });
+        long controlClock = urlClock(CONTROL);
+        assertCredited("Unchanged first download", started, controlClock);
+        assertFalse("Old retrieval stamped the replacement", urls.contains("last_run_url_" + EDITED));
+
+        long nextRun = System.currentTimeMillis();
+        assertEquals(Result.success(), worker().doWork());
+        assertEquals(0, globalFetches);
+        assertEquals(2, scopedFetches);
+        assertEquals(Collections.singletonList(dao.getByUrl(EDITED).orElseThrow().getId()), fetchedIds);
+        assertEquals(2, refreshes);
+        assertCredited("Replacement's own download", nextRun, urlClock(EDITED));
+        assertEquals(controlClock, urlClock(CONTROL));
+    }
+
+    @Test public void firstDownloadNoOpSaveStillCreditsBothUrls() throws Exception {
+        // Simulate an existing installation: CONTROL has no edit token or prior clock.
+        insertEnabledSource(CONTROL);
+        assertTrue(urls.edit().putInt("schedule_url_" + CONTROL, SCHEDULE_DAILY).commit());
+        seedDueUrl(EDITED, 0L);
+        Map<String, Object> expected = new HashMap<>(urls.getAll());
+        long started = withHeldRetrieval(false, () ->
+                SourceScheduleStore.save(app, EDITED, SCHEDULE_DAILY, 1, 0, 0));
+        assertCredited("Untouched legacy schedule", started, urlClock(CONTROL));
+        assertEquals("Identical save must receive the same run's credit", urlClock(CONTROL), urlClock(EDITED));
+        expected.put("last_run_url_" + CONTROL, urlClock(CONTROL));
+        expected.put("last_run_url_" + EDITED, urlClock(EDITED));
+        assertEquals("Only the due clocks should change", expected, urls.getAll());
+    }
+
     @Test public void disabledGlobalClockIsNotRecreatedAtCompletion() throws Exception {
         seedDueGlobalAndControl();
         long started = withHeldRetrieval(true, () -> {
@@ -208,6 +275,12 @@ public class ScheduleCompletionScopeInstrumentedTest {
     }
 
     private void seedDueUrl(String url, long lastRun) {
+        insertEnabledSource(url);
+        SourceScheduleStore.save(app, url, SCHEDULE_DAILY, 1, 0, 0);
+        if (lastRun > 0) assertTrue(urls.edit().putLong("last_run_url_" + url, lastRun).commit());
+    }
+
+    private void insertEnabledSource(String url) {
         assertFalse(dao.getByUrl(url).isPresent());
         HostsSource source = new HostsSource();
         source.setLabel(url);
@@ -215,8 +288,6 @@ public class ScheduleCompletionScopeInstrumentedTest {
         source.setEnabled(true);
         dao.insert(source);
         fixtures.add(dao.getByUrl(url).orElseThrow());
-        SourceScheduleStore.save(app, url, SCHEDULE_DAILY, 1, 0, 0);
-        if (lastRun > 0) assertTrue(urls.edit().putLong("last_run_url_" + url, lastRun).commit());
     }
 
     private long urlClock(String url) {
