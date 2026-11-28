@@ -21,6 +21,8 @@ Verified publication: [13.5.8b](https://github.com/stevesolun/AdAway/releases/ta
 Later non-root fixes and cross-app DNS results are in the
 [November 28 emulator checkpoint](audit-2026-11-25/deep-signoff/post31-journeys.md).
 They are not in that public APK.
+The [13.5.9b local candidate report](audit-2026-11-25/deep-signoff/candidate-13.5.9b.md)
+tracks the signed successor and the schedule regressions separately from public delivery.
 For later builds, see [GitHub Releases](https://github.com/stevesolun/AdAway/releases).
 Post-release file and interaction checks: [post-beta review](audit-2026-11-25/validation.md#post-beta-review).
 Finding and fix status: [bug register](audit-2026-11-25/bugs.csv).
