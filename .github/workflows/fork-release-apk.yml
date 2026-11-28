@@ -292,7 +292,6 @@ jobs:
             --version-code "${{ steps.apk_identity.outputs.version_code }}" \
             --cert-sha256 "${{ steps.apk_identity.outputs.cert_sha256 }}" \
             --apk-url "$APK_URL" \
-            --private-key-base64 "$UPDATE_MANIFEST_PRIVATE_KEY_BASE64" \
             --public-key-base64 "$UPDATE_MANIFEST_PUBLIC_KEY_BASE64" \
             --out "$MANIFEST" \
             --channel "${{ steps.release_tag.outputs.channel }}" \

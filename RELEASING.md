@@ -202,7 +202,9 @@ This check proves CLI option compatibility by reaching a missing local evidence
 file; it does not verify a live attestation. The tagged workflow's
 post-attestation verification remains required.
 
-Before pushing a release tag locally, also run:
+Before pushing a release tag locally, also run the following with
+`UPDATE_MANIFEST_PRIVATE_KEY_BASE64` provided through the signing environment.
+Do not put the private key on the command line.
 
 ```powershell
 $Version = "<version>"
@@ -226,7 +228,6 @@ Get-FileHash $Sbom -Algorithm SHA256 |
   --version-code "<versionCode>" `
   --cert-sha256 "<release-certificate-sha256>" `
   --apk-url "https://github.com/stevesolun/AdAway/releases/download/v$Version/$(Split-Path $Apk -Leaf)" `
-  --private-key-base64 "$env:UPDATE_MANIFEST_PRIVATE_KEY_BASE64" `
   --public-key-base64 "$env:UPDATE_MANIFEST_PUBLIC_KEY_BASE64" `
   --out $Manifest `
   --channel $Channel `
