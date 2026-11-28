@@ -91,6 +91,7 @@ import java.util.regex.Pattern;
 @RunWith(AndroidJUnit4.class)
 public class FilterListsNotificationNavigationInstrumentedTest {
     private static final int ID = 42;
+    private static final int GROUP_FIXTURES = 8;
     private static final String CHANNEL = NotificationHelper.FILTERLISTS_NOTIFICATION_CHANNEL;
     private static final String SYSTEM_UI = "com.android.systemui";
     private static final String FIRST_NAME = "Regional Browser Unsupported";
@@ -109,6 +110,7 @@ public class FilterListsNotificationNavigationInstrumentedTest {
     private int originalTask;
     private int addedAccessFlags;
     private boolean requestedShade;
+    private boolean requireGroupedShade;
     private final CountDownLatch lists = new CountDownLatch(1);
     private final CountDownLatch directoryEntered = new CountDownLatch(1);
     private final CountDownLatch detail = new CountDownLatch(1);
@@ -117,6 +119,8 @@ public class FilterListsNotificationNavigationInstrumentedTest {
     public void postedNotificationToMatchingSubscription() throws Exception {
         mode = InstrumentationRegistry.getArguments().getString("bulkNotificationCase", "");
         assumeTrue("Opt in on a disposable device with bulkNotificationCase", !mode.isEmpty());
+        requireGroupedShade = "true".equals(InstrumentationRegistry.getArguments().getString("groupedShade"));
+        assertTrue("Grouped fixture requires the completed case", !requireGroupedShade || is("completed"));
         assertTrue("Unknown bulkNotificationCase: " + mode, Arrays.asList("foreground",
                 "background", "newTask", "completed", "cancel", "retry", "blocked",
                 "cancelDirectoryError").contains(mode));
@@ -197,9 +201,22 @@ public class FilterListsNotificationNavigationInstrumentedTest {
                 return;
             }
             if (is("completed")) {
+                if (requireGroupedShade) {
+                    for (int i = 0; i < GROUP_FIXTURES; i++) {
+                        notifications.notify("qa-shade-group", i,
+                            new Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.logo)
+                                    .setContentTitle("QA sibling " + i).setContentText("Independent test alert")
+                                    .setOnlyAlertOnce(true).build());
+                        SystemClock.sleep(250);
+                    }
+                }
                 detail.countDown();
                 await("completed work before looking for its alert",
                         () -> work().getState() == WorkInfo.State.SUCCEEDED);
+                if (requireGroupedShade) await("OS grouped the actual completed alert", () ->
+                        Arrays.stream(notifications.getActiveNotifications()).anyMatch(n ->
+                                n.getId() == ID && RESULT_NOTIFICATION_TAG.equals(n.getTag())
+                                        && n.getOverrideGroupKey() != null));
             }
             String title = is("completed")
                     ? context.getString(R.string.notification_filterlists_subscribe_all_done_title) : progressTitle();
@@ -260,14 +277,23 @@ public class FilterListsNotificationNavigationInstrumentedTest {
         }
         openShade();
         ShadeSample[] last = {null};
+        boolean[] expanded = {false};
         try {
             await("one stable, uncovered shade row: " + title + " / " + body, () -> {
                 ShadeSample now = inspectShade(title, body), previous = last[0];
                 last[0] = now;
+                if (!expanded[0] && now.matches == 1 && !now.truncated && now.expand != null
+                        && previous != null && now.expand.equals(previous.expand)) {
+                    // A compact child is not an independent click target until its group opens.
+                    tap(now.expand);
+                    expanded[0] = true;
+                    return false;
+                }
                 return now.ready() && previous != null && previous.ready()
                         && now.window == previous.window && now.target.equals(previous.target);
             });
             assertTrue("Post disappeared before shade tap", matchesPost(title, body, ongoing));
+            if (requireGroupedShade) assertTrue("Expected a real collapsed group expansion", expanded[0]);
             tap(last[0].target);
             await("new resumed Home tab after shade tap", () -> main(() -> {
                 HomeActivity home = resumedHome();
@@ -419,6 +445,7 @@ public class FilterListsNotificationNavigationInstrumentedTest {
     private void clearPosts() {
         notifications.cancel(ID);
         notifications.cancel(RESULT_NOTIFICATION_TAG, ID);
+        if (requireGroupedShade) for (int i = 0; i < GROUP_FIXTURES; i++) notifications.cancel("qa-shade-group", i);
     }
 
     private Notification posted(String tag) {
@@ -532,7 +559,11 @@ public class FilterListsNotificationNavigationInstrumentedTest {
                             sample.truncated |= scan.truncated;
                             sample.titleSeen |= scan.titleSeen;
                             sample.matches += scan.matches;
-                            if (scan.target != null && region.contains(scan.target.centerX(), scan.target.centerY())
+                            if (scan.expand != null && region.contains(scan.expand.centerX(), scan.expand.centerY())
+                                    && !covered.contains(scan.expand.centerX(), scan.expand.centerY())) {
+                                sample.expand = scan.expand;
+                            }
+                            if (!scan.compact && scan.target != null && region.contains(scan.target.centerX(), scan.target.centerY())
                                     && !covered.contains(scan.target.centerX(), scan.target.centerY())) {
                                 sample.target = scan.target;
                                 sample.window = w.getId();
@@ -553,7 +584,7 @@ public class FilterListsNotificationNavigationInstrumentedTest {
     private static final class ShadeSample {
         boolean shade, titleSeen, truncated;
         int matches, window = -1;
-        Rect target;
+        Rect target, expand;
         final StringBuilder windows = new StringBuilder(), labels = new StringBuilder(), other = new StringBuilder();
         void note(String message) {
             if (windows.length() < 1200) windows.append('\n').append(shortLabel(message));
@@ -561,7 +592,8 @@ public class FilterListsNotificationNavigationInstrumentedTest {
         boolean ready() { return shade && !truncated && matches == 1 && target != null; }
         @Override public String toString() {
             return "shade=" + shade + " titleSeen=" + titleSeen + " matches=" + matches
-                    + " truncated=" + truncated + " target=" + target + windows + labels.toString() + other;
+                    + " truncated=" + truncated + " target=" + target + " expand=" + expand
+                    + windows + labels.toString() + other;
         }
     }
 
@@ -581,8 +613,8 @@ public class FilterListsNotificationNavigationInstrumentedTest {
         final Pattern title, body, joined;
         final ShadeSample sample;
         int nodes, matches;
-        boolean truncated, shade, titleSeen;
-        Rect target;
+        boolean truncated, shade, titleSeen, compact;
+        Rect target, expand;
         RowScan(String t, String b, ShadeSample sample) {
             this.title = field(t);
             this.body = field(b);
@@ -614,7 +646,13 @@ public class FilterListsNotificationNavigationInstrumentedTest {
                     if (label.isEmpty()) continue;
                     boolean pair = joined.matcher(label).find();
                     if (pair || title.matcher(label).find()) { fields.title = bounds; titleSeen = true; }
-                    if (pair || body.matcher(label).find()) fields.body = bounds;
+                    if (pair || body.matcher(label).find()) {
+                        fields.body = bounds;
+                        if ("com.android.systemui:id/notification_text".equals(res)) {
+                            compact = true;
+                            expand = findGroupExpand(n);
+                        }
+                    }
                 }
             }
             boolean grouped = fields.title != null && fields.body != null;
@@ -640,6 +678,36 @@ public class FilterListsNotificationNavigationInstrumentedTest {
             }
             // Do not pool evidence from different notification rows at the stack/window.
             return outerRow || stack || matches != before ? new Fields() : fields;
+        }
+        private static Rect findGroupExpand(AccessibilityNodeInfo compactText) {
+            AccessibilityNodeInfo parent = compactText.getParent();
+            try {
+                while (parent != null) {
+                    String res = String.valueOf(parent.getViewIdResourceName());
+                    if (res.endsWith("/notification_stack_scroller") || res.endsWith("/notification_panel")) break;
+                    if (res.endsWith("/expandableNotificationRow")) {
+                        List<AccessibilityNodeInfo> buttons = parent.findAccessibilityNodeInfosByViewId(
+                                "android:id/expand_button");
+                        try {
+                            for (AccessibilityNodeInfo button : buttons) {
+                                if (!button.isVisibleToUser() || !"Expand".contentEquals(
+                                        String.valueOf(button.getContentDescription()))) continue;
+                                Rect bounds = new Rect();
+                                button.getBoundsInScreen(bounds);
+                                if (!bounds.isEmpty()) return bounds;
+                            }
+                        } finally {
+                            for (AccessibilityNodeInfo button : buttons) button.recycle();
+                        }
+                    }
+                    AccessibilityNodeInfo next = parent.getParent();
+                    parent.recycle();
+                    parent = next;
+                }
+            } finally {
+                if (parent != null) parent.recycle();
+            }
+            return null;
         }
         private static String clean(CharSequence value) {
             return value == null ? "" : value.toString().replace('\u00a0', ' ').trim();

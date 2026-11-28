@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Saved filter sets now ask for a fresh review when the set or the lists it
+  would change have changed since the preview. Switching between sets with the
+  same lists no longer re-registers their scheduled updates.
+- Bulk app exclusions preserve saved packages that the picker cannot display.
+  Subscription completion and retry alerts remain available after progress ends.
+- Back clears a submitted rule search before leaving Your Lists. Clearing DNS
+  history no longer tells users to start recording when it is already on.
 - Sources now shows the result of **Check updates**, including when the phone
   is offline. The result survives rotation and can be dismissed without
   dismissing a pending Apply.

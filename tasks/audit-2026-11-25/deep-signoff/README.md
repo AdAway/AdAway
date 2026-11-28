@@ -14,6 +14,8 @@ cover real offline/reconnect, rotation and named toolbar selection. The
 [coverage reconciliation](post8b-unmapped-controls.csv) revisits exactly the
 75 original rows without a linked test. An observed variant is not proof of
 all its click chains; remaining steps are listed per row.
+The [November 28 journey results](post31-journeys.md) supplement, rather than
+replace, those original dispositions.
 
 | File | Meaning |
 |---|---|

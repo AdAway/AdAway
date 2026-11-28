@@ -18,6 +18,9 @@ Current evidence and lane ownership: `tasks/audit-2026-11-25/README.md`.
 Historical 13.5.5b candidate results and limits: [November validation](audit-2026-11-25/validation.md#candidate-1355b).
 Protected merge and beta delivery: [publication follow-up](audit-2026-11-25/validation.md#publication-follow-up).
 Verified publication: [13.5.8b](https://github.com/stevesolun/AdAway/releases/tag/v13.5.8b).
+Later non-root fixes and cross-app DNS results are in the
+[November 28 emulator checkpoint](audit-2026-11-25/deep-signoff/post31-journeys.md).
+They are not in that public APK.
 For later builds, see [GitHub Releases](https://github.com/stevesolun/AdAway/releases).
 Post-release file and interaction checks: [post-beta review](audit-2026-11-25/validation.md#post-beta-review).
 Finding and fix status: [bug register](audit-2026-11-25/bugs.csv).

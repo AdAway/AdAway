@@ -8,8 +8,13 @@ device=(adb -s "$serial")
 skip() { printf 'SKIP: %s\n' "$*" >&2; exit 77; }
 [[ "$("${device[@]}" shell id -u | tr -d '\r')" == 2000 ]] || skip 'requires ordinary non-root adb shell'
 [[ "$("${device[@]}" shell am get-current-user | tr -d '\r')" == 0 ]] || skip 'primary user only'
-[[ "$("${device[@]}" shell settings --user 0 get secure always_on_vpn_app | tr -d '\r')" == null ]] || skip 'always-on VPN configured'
-[[ "$("${device[@]}" shell settings --user 0 get secure always_on_vpn_lockdown | tr -d '\r')" != 1 ]] || skip 'VPN lockdown configured'
+always_on_app=$("${device[@]}" shell settings --user 0 get secure always_on_vpn_app) || skip 'cannot read always-on VPN app'
+[[ "${always_on_app%$'\r'}" == null ]] || skip 'always-on VPN app configured or unknown'
+lockdown=$("${device[@]}" shell settings --user 0 get secure always_on_vpn_lockdown) || skip 'cannot read VPN lockdown'
+case "${lockdown%$'\r'}" in
+    null|0) ;;
+    *) skip 'VPN lockdown enabled or unknown' ;;
+esac
 snapshot=$("${device[@]}" shell dumpsys connectivity | tr -d '\r')
 # Inspect active network agents, not request histories containing the word VPN.
 if ! awk '
