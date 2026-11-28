@@ -55,6 +55,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -212,6 +213,7 @@ public class HostsStartupCheckInstrumentedTest {
         holdFirst = true;
         toggleHostsPreference();
         try (ActivityScenario<HomeActivity> home = ActivityScenario.launch(launcher())) {
+            String menu = "not attempted";
             try {
                 assertTrue("startup HEAD reached fixture", entered.await(10, TimeUnit.SECONDS));
                 try (var lease = app.getSourceOperations().tryAcquire()) {
@@ -219,15 +221,21 @@ public class HostsStartupCheckInstrumentedTest {
                     assertTrue(app.getSourceModel().runSourceMutation(() -> true));
                 }
                 home.onActivity(a -> a.findViewById(R.id.nav_sources).performClick());
+                menu = "selecting Check updates; manual state before=" + manualCheckState();
                 clickSourcesCheck(home);
+                menu += "; row click returned; manual state after=" + manualCheckState();
                 long deadline = SystemClock.elapsedRealtime() + 10000;
-                while (!dao.getByUrl(URL + 7).orElseThrow().hasNewerOnlineCopy()
+                while (!dao.getByUrl(URL + 7).orElseThrow(
+                        () -> new AssertionError("Missing fixture " + URL + 7)).hasNewerOnlineCopy()
                         && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(20);
-                for (HostsSource s : inserted) assertEquals("manual check timestamp for " + s.getUrl()
-                                + " before releasing startup HEAD; observed requests: " + requestedUrls
-                                + "; unrelated requests: " + otherRequests.get(),
-                        OLD.plusDays(2).toInstant(),
-                        dao.getByUrl(s.getUrl()).orElseThrow().getOnlineModificationDate().toInstant());
+                for (HostsSource s : inserted) {
+                    ZonedDateTime online = dao.getByUrl(s.getUrl()).orElseThrow(
+                            () -> new AssertionError("Missing fixture " + s.getUrl())).getOnlineModificationDate();
+                    assertEquals("manual check timestamp for " + s.getUrl() + " before releasing startup HEAD",
+                            OLD.plusDays(2).toInstant(), online == null ? null : online.toInstant());
+                }
+            } catch (AssertionError failure) {
+                throw new AssertionError(failure.getMessage() + "; " + heldStartupDiagnostics(menu), failure);
             } finally {
                 release.countDown();
             }
@@ -239,6 +247,28 @@ public class HostsStartupCheckInstrumentedTest {
             assertHomeCount(home, 9);
             assertNoImport();
         }
+    }
+
+    private String manualCheckState() {
+        Integer message = app.getSourceModel().getMetadataCheckMessage().getValue();
+        return message == null ? "none" : app.getResources().getResourceEntryName(message);
+    }
+
+    private String heldStartupDiagnostics(String menu) {
+        var state = app.getSourceModel().getState().getValue();
+        String operations = "menu=" + menu + "; manual state now=" + manualCheckState()
+                + "; source state=" + (state == null ? "none" : state.resolve(app))
+                + "; source operation busy=" + app.getSourceOperations().isBusy()
+                + "; HEADs=" + heads.get() + " (first 10: "
+                + requestedUrls.stream().limit(10).collect(Collectors.joining(", ")) + ")"
+                + "; unrelated requests=" + otherRequests.get() + "; applies=" + protection.applies.get();
+        StringBuilder snapshot = new StringBuilder(operations);
+        for (HostsSource fixture : inserted) {
+            snapshot.append("\n").append(fixture.getUrl()).append(": ").append(dao.getByUrl(fixture.getUrl())
+                    .map(row -> "enabled=" + row.isEnabled() + ", local=" + row.getLocalModificationDate()
+                            + ", online=" + row.getOnlineModificationDate()).orElse("missing"));
+        }
+        return snapshot.toString();
     }
 
     @Test public void offlineSourcesCheckExplainsFailureAndRetryUsesRestoredConnection() throws Exception {
