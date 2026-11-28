@@ -82,7 +82,7 @@ public final class FilterSetStore {
     /**
      * Ensure global defaults exist: enabled daily at 03:00.
      */
-    public static void ensureGlobalDefaults(@NonNull Context context) {
+    public static synchronized void ensureGlobalDefaults(@NonNull Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         if (!prefs.contains(KEY_GLOBAL_ENABLED)) {
             long now = System.currentTimeMillis();
@@ -102,7 +102,7 @@ public final class FilterSetStore {
         return prefs.getBoolean(KEY_GLOBAL_ENABLED, true);
     }
 
-    public static void setGlobalEnabled(@NonNull Context context, boolean enabled) {
+    public static synchronized void setGlobalEnabled(@NonNull Context context, boolean enabled) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         if (enabled == isGlobalScheduleEnabled(context)) return;
         prefs.edit().putBoolean(KEY_GLOBAL_ENABLED, enabled).apply();
@@ -134,12 +134,12 @@ public final class FilterSetStore {
         return prefs.getLong(KEY_GLOBAL_LAST_RUN, 0L);
     }
 
-    public static void setGlobalLastRun(@NonNull Context context, long epochMs) {
+    public static synchronized void setGlobalLastRun(@NonNull Context context, long epochMs) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         prefs.edit().putLong(KEY_GLOBAL_LAST_RUN, epochMs).apply();
     }
 
-    public static void setGlobalSchedule(@NonNull Context context, int schedule, int weekdayIso, int hour24, int minute) {
+    public static synchronized void setGlobalSchedule(@NonNull Context context, int schedule, int weekdayIso, int hour24, int minute) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         if (isGlobalScheduleEnabled(context) == (schedule != SCHEDULE_OFF)
                 && getGlobalSchedule(context) == schedule
@@ -477,7 +477,7 @@ public final class FilterSetStore {
         return null;
     }
 
-    public static void setSchedule(@NonNull Context context, @NonNull String name, int schedule) {
+    public static synchronized void setSchedule(@NonNull Context context, @NonNull String name, int schedule) {
         if (getSchedule(context, name) == schedule) return;
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         String id = resolveOrCreateSetId(prefs, name);
@@ -501,7 +501,7 @@ public final class FilterSetStore {
      * @param hour24       0..23
      * @param minute       0..59
      */
-    public static void setSchedule(@NonNull Context context, @NonNull String name, int schedule, int weekdayIso, int hour24, int minute) {
+    public static synchronized void setSchedule(@NonNull Context context, @NonNull String name, int schedule, int weekdayIso, int hour24, int minute) {
         if (sameSetSchedule(context, name, schedule, weekdayIso, hour24, minute)) return;
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
         String id = resolveOrCreateSetId(prefs, name);
@@ -566,10 +566,72 @@ public final class FilterSetStore {
                 DayOfWeek.MONDAY.getValue());
     }
 
-    public static void setLastRun(@NonNull Context context, @NonNull String name, long epochMs) {
+    public static synchronized void setLastRun(@NonNull Context context, @NonNull String name, long epochMs) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
-        String id = resolveOrCreateSetId(prefs, name);
-        prefs.edit().putLong(profileValueKey(KEY_LAST_RUN_ID_PREFIX, id), epochMs).apply();
+        String id = resolveSetId(prefs, name);
+        if (id != null) prefs.edit().putLong(profileValueKey(KEY_LAST_RUN_ID_PREFIX, id), epochMs).apply();
+    }
+
+    public record ScheduleSnapshot(int cadence, int weekday, int hour, int minute, long lastRun) {
+        public boolean isDue(long now) {
+            return cadence != SCHEDULE_OFF && (lastRun <= 0L
+                    || isDueByWallClock(now, lastRun, cadence, weekday, hour, minute));
+        }
+    }
+
+    private static ScheduleSnapshot globalSnapshot(Context context) {
+        return new ScheduleSnapshot(getGlobalSchedule(context), getGlobalWeekdayIso(context),
+                getGlobalHour(context), getGlobalMinute(context), getGlobalLastRun(context));
+    }
+
+    @Nullable
+    static synchronized ScheduleSnapshot dueGlobal(Context context, long now) {
+        ensureGlobalDefaults(context);
+        if (!isGlobalScheduleEnabled(context)) return null;
+        ScheduleSnapshot schedule = globalSnapshot(context);
+        if (schedule.lastRun() <= 0L) {
+            setGlobalLastRun(context, now);
+            return null;
+        }
+        return schedule.isDue(now) ? schedule : null;
+    }
+
+    static synchronized void completeGlobal(Context context, ScheduleSnapshot schedule, long now) {
+        if (isGlobalScheduleEnabled(context) && schedule.equals(globalSnapshot(context))) {
+            setGlobalLastRun(context, now);
+        }
+    }
+
+    record DueSet(String id, String name, Set<String> urls, ScheduleSnapshot schedule) {}
+
+    private static ScheduleSnapshot namedSnapshot(Context context, String name) {
+        return new ScheduleSnapshot(getSchedule(context, name), getScheduleWeekdayIso(context, name),
+                getScheduleHour(context, name), getScheduleMinute(context, name), getLastRun(context, name));
+    }
+
+    static synchronized List<DueSet> dueSets(Context context, long now) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
+        migrateLegacySets(prefs);
+        List<DueSet> due = new ArrayList<>();
+        for (String id : getSetIds(prefs)) {
+            String name = getProfileDisplayName(prefs, id);
+            if (name == null) continue;
+            ScheduleSnapshot schedule = namedSnapshot(context, name);
+            if (schedule.isDue(now)) {
+                due.add(new DueSet(id, name, Collections.unmodifiableSet(getSetUrls(context, name)), schedule));
+            }
+        }
+        return due;
+    }
+
+    // A rename keeps the original identity. Never create a name or credit unreviewed URLs or a new slot.
+    static synchronized void completeDueSet(Context context, DueSet run, long startedAt) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_FILTER_SETS, Context.MODE_PRIVATE);
+        String name = getProfileDisplayName(prefs, run.id());
+        if (name == null || !run.id().equals(resolveSetId(prefs, name))
+                || !run.schedule().equals(namedSnapshot(context, name))
+                || !run.urls().equals(getSetUrls(context, name))) return;
+        prefs.edit().putLong(profileValueKey(KEY_LAST_RUN_ID_PREFIX, run.id()), startedAt).apply();
     }
 
     public static long getLastRun(@NonNull Context context, @NonNull String name) {
@@ -588,14 +650,7 @@ public final class FilterSetStore {
      * Decide whether a set is due based on its schedule.
      */
     public static boolean isDue(@NonNull Context context, @NonNull String name, long nowMs) {
-        int schedule = getSchedule(context, name);
-        if (schedule == SCHEDULE_OFF) return false;
-        long last = getLastRun(context, name);
-        if (last <= 0L) return true;
-        int hour = getScheduleHour(context, name);
-        int minute = getScheduleMinute(context, name);
-        int weekdayIso = getScheduleWeekdayIso(context, name);
-        return isDueByWallClock(nowMs, last, schedule, weekdayIso, hour, minute);
+        return namedSnapshot(context, name).isDue(nowMs);
     }
 
     /**

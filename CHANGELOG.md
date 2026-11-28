@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A download that finishes after you change a filter schedule no longer counts
+  as the first run of the new schedule. Renaming a set keeps its history;
+  deleting it while an update is running no longer brings it back.
 - Saved filter sets now ask for a fresh review when the set or the lists it
   would change have changed since the preview. Switching between sets with the
   same lists no longer re-registers their scheduled updates.

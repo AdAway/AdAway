@@ -1,7 +1,5 @@
 package org.adaway.ui.hosts;
 
-import static org.adaway.util.Constants.PREFS_SOURCE_SCHEDULES;
-
 import android.content.Context;
 
 import androidx.annotation.NonNull;
@@ -17,6 +15,7 @@ import org.adaway.model.adblocking.AdBlockModel;
 import org.adaway.model.error.HostErrorException;
 import org.adaway.model.source.SourceModel;
 import org.adaway.model.source.SourceOperationCoordinator;
+import org.adaway.ui.source.SourceScheduleStore;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -31,16 +30,6 @@ import timber.log.Timber;
  * Periodic worker that updates sources for scheduled filter sets.
  */
 public class FilterSetUpdateWorker extends Worker {
-    private static final String KEY_SCHEDULE_PREFIX = "schedule_url_";
-    private static final String KEY_LAST_RUN_PREFIX = "last_run_url_";
-    private static final String KEY_HOUR_PREFIX = "hour_url_";
-    private static final String KEY_MINUTE_PREFIX = "minute_url_";
-    private static final String KEY_WEEKDAY_PREFIX = "weekday_url_";
-
-    private static final int SCHEDULE_OFF = 0;
-    private static final int SCHEDULE_DAILY = 1;
-    private static final int SCHEDULE_WEEKLY = 2;
-
     public static final String PROGRESS_DONE = "done";
     public static final String PROGRESS_TOTAL = "total";
     public static final String PROGRESS_CURRENT = "current";
@@ -54,7 +43,6 @@ public class FilterSetUpdateWorker extends Worker {
         Context context = getApplicationContext();
         long now = System.currentTimeMillis();
 
-        Set<String> setNames = FilterSetStore.getSetNames(context);
         AdAwayApplication app = (AdAwayApplication) context;
         SourceModel sourceModel = app.getSourceModel();
         AdBlockModel adBlockModel = app.getAdBlockModel();
@@ -62,56 +50,29 @@ public class FilterSetUpdateWorker extends Worker {
 
         // Determine which schedules are due. Source and filter-set schedules update only their
         // scoped sources; the global schedule is the only path that updates all enabled sources.
-        boolean globalScheduleDue = false;
-        Set<String> dueSetNames = new java.util.HashSet<>();
+        List<FilterSetStore.DueSet> dueSets = FilterSetStore.dueSets(context, now);
+        List<String> dueSetNames = new ArrayList<>(dueSets.size());
         Set<String> dueSourceUrls = new LinkedHashSet<>();
-        if (setNames != null) {
-            for (String setName : setNames) {
-                if (FilterSetStore.isDue(context, setName, now)) {
-                    dueSetNames.add(setName);
-                    dueSourceUrls.addAll(FilterSetStore.getSetUrls(context, setName));
-                }
-            }
+        for (FilterSetStore.DueSet set : dueSets) {
+            dueSetNames.add(set.name());
+            dueSourceUrls.addAll(set.urls());
         }
 
-        android.content.SharedPreferences prefs = context.getSharedPreferences(PREFS_SOURCE_SCHEDULES, Context.MODE_PRIVATE);
+        Map<String, FilterSetStore.ScheduleSnapshot> dueIndividualSchedules = new LinkedHashMap<>();
         Map<String, HostsSource> enabledSourcesByUrl = new LinkedHashMap<>();
         for (HostsSource src : dao.getAll()) {
             if (src.getId() == HostsSource.USER_SOURCE_ID) continue;
             if (!src.isEnabled()) continue;
             String url = src.getUrl();
             enabledSourcesByUrl.put(url, src);
-            int schedule = prefs.getInt(KEY_SCHEDULE_PREFIX + url, SCHEDULE_OFF);
-            if (schedule == SCHEDULE_OFF) continue;
-            long last = prefs.getLong(KEY_LAST_RUN_PREFIX + url, 0L);
-            if (last <= 0L) {
-                dueSourceUrls.add(url);
-                continue;
-            }
-            int hour = prefs.getInt(KEY_HOUR_PREFIX + url, 3);
-            int minute = prefs.getInt(KEY_MINUTE_PREFIX + url, 0);
-            int weekdayIso = prefs.getInt(KEY_WEEKDAY_PREFIX + url, 1);
-            boolean due = FilterSetStore.isDueByWallClock(now, last, schedule, weekdayIso, hour, minute);
-            if (due) {
-                dueSourceUrls.add(url);
-            }
+            FilterSetStore.ScheduleSnapshot schedule = SourceScheduleStore.due(context, url, now);
+            if (schedule != null) dueIndividualSchedules.put(url, schedule);
         }
+        dueSourceUrls.addAll(dueIndividualSchedules.keySet());
 
         // Global schedule (default daily, configurable)
-        FilterSetStore.ensureGlobalDefaults(context);
-        if (FilterSetStore.isGlobalScheduleEnabled(context)) {
-            int schedule = FilterSetStore.getGlobalSchedule(context);
-            long last = FilterSetStore.getGlobalLastRun(context);
-            int hour = FilterSetStore.getGlobalHour(context);
-            int minute = FilterSetStore.getGlobalMinute(context);
-            int weekdayIso = FilterSetStore.getGlobalWeekdayIso(context);
-            if (last <= 0L) {
-                FilterSetStore.setGlobalLastRun(context, now);
-            } else if (FilterSetStore.isDueByWallClock(now, last, schedule, weekdayIso, hour,
-                    minute)) {
-                globalScheduleDue = true;
-            }
-        }
+        FilterSetStore.ScheduleSnapshot global = FilterSetStore.dueGlobal(context, now);
+        boolean globalScheduleDue = global != null;
 
         if (!globalScheduleDue && dueSetNames.isEmpty() && dueSourceUrls.isEmpty()) {
             return Result.success();
@@ -162,19 +123,13 @@ public class FilterSetUpdateWorker extends Worker {
         }
 
         // Mark schedules as run (even if no actual online update occurred, we ran as scheduled).
-        for (String setName : dueSetNames) {
-            FilterSetStore.setLastRun(context, setName, now);
+        for (FilterSetStore.DueSet set : dueSets) {
+            FilterSetStore.completeDueSet(context, set, now);
         }
-        if (!dueSourceUrls.isEmpty()) {
-            android.content.SharedPreferences.Editor editor = prefs.edit();
-            for (String url : dueSourceUrls) {
-                editor.putLong(KEY_LAST_RUN_PREFIX + url, now);
-            }
-            editor.apply();
-        }
+        dueIndividualSchedules.forEach((url, schedule) -> SourceScheduleStore.complete(context, url, schedule, now));
 
         if (globalScheduleDue) {
-            FilterSetStore.setGlobalLastRun(context, now);
+            FilterSetStore.completeGlobal(context, global, now);
         }
 
         setProgressAsync(progressData(1, "Done"));

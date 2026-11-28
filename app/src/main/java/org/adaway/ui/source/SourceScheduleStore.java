@@ -8,6 +8,10 @@ import android.app.backup.BackupManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import androidx.annotation.Nullable;
+
+import org.adaway.ui.hosts.FilterSetStore.ScheduleSnapshot;
+
 /** User edits to URL schedules, shared by the source editor and schedule manager. */
 public final class SourceScheduleStore {
     static final String KEY_SCHEDULE_PREFIX = "schedule_url_";
@@ -18,7 +22,7 @@ public final class SourceScheduleStore {
 
     private SourceScheduleStore() {}
 
-    public static void save(Context context, String url, int schedule, int weekday, int hour, int minute) {
+    public static synchronized void save(Context context, String url, int schedule, int weekday, int hour, int minute) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_SOURCE_SCHEDULES, Context.MODE_PRIVATE);
         weekday = Math.max(1, Math.min(7, weekday));
         hour = Math.max(0, Math.min(23, hour));
@@ -42,7 +46,30 @@ public final class SourceScheduleStore {
         new BackupManager(context).dataChanged();
     }
 
-    static void clear(Context context, String url) {
+    @Nullable
+    private static ScheduleSnapshot snapshot(SharedPreferences prefs, String url) {
+        int cadence = prefs.getInt(KEY_SCHEDULE_PREFIX + url, SCHEDULE_OFF);
+        if (cadence == SCHEDULE_OFF) return null;
+        return new ScheduleSnapshot(cadence,
+                prefs.getInt(KEY_WEEKDAY_PREFIX + url, 1), prefs.getInt(KEY_HOUR_PREFIX + url, 3),
+                prefs.getInt(KEY_MINUTE_PREFIX + url, 0), prefs.getLong(KEY_LAST_RUN_PREFIX + url, 0L));
+    }
+
+    @Nullable
+    public static synchronized ScheduleSnapshot due(Context context, String url, long now) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_SOURCE_SCHEDULES, Context.MODE_PRIVATE);
+        ScheduleSnapshot run = snapshot(prefs, url);
+        return run != null && run.isDue(now) ? run : null;
+    }
+
+    public static synchronized void complete(Context context, String url, ScheduleSnapshot run, long now) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_SOURCE_SCHEDULES, Context.MODE_PRIVATE);
+        if (run.equals(snapshot(prefs, url))) {
+            prefs.edit().putLong(KEY_LAST_RUN_PREFIX + url, now).apply();
+        }
+    }
+
+    static synchronized void clear(Context context, String url) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_SOURCE_SCHEDULES, Context.MODE_PRIVATE);
         boolean scheduled = prefs.getInt(KEY_SCHEDULE_PREFIX + url, SCHEDULE_OFF) != SCHEDULE_OFF;
         prefs.edit().remove(KEY_SCHEDULE_PREFIX + url).remove(KEY_WEEKDAY_PREFIX + url)
