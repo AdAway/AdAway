@@ -124,6 +124,8 @@ public class LogActivity extends AppCompatActivity implements LogViewCallback {
             if (loggingAvailable) {
                 this.binding.toggleLogRecording.setContentDescription(getString(
                         active ? R.string.log_pause_action : R.string.log_record_action));
+                this.binding.emptyTextView.setText(active
+                        ? R.string.log_recording_empty : R.string.log_start_recording);
             }
         });
         /*

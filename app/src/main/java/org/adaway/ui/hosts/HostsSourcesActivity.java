@@ -21,11 +21,12 @@ public class HostsSourcesActivity extends AppCompatActivity {
         /*
          * Create fragment
          */
-        HostsSourcesFragment fragment = new HostsSourcesFragment();
-        getSupportFragmentManager()
-                .beginTransaction()
-                .replace(android.R.id.content, fragment)
-                .commit();
+        if (savedInstanceState == null) {
+            getSupportFragmentManager()
+                    .beginTransaction()
+                    .replace(android.R.id.content, new HostsSourcesFragment())
+                    .commit();
+        }
         /*
          * Configure actionbar.
          */

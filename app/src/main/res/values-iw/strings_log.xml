@@ -4,6 +4,7 @@
     <string name="log_record_action">התחלת רישום בקשות DNS</string>
     <string name="log_pause_action">השהיית רישום בקשות DNS</string>
     <string name="log_start_recording">לחץ על הקלט כדי להתחיל ברישום בקשות, לגלוש באינטרנט או להשתמש ביישומים, ואז לחזור אחורה או להחליק כדי לרענן את היומנים.</string>
+    <string name="log_recording_empty">הרישום פעיל. עדיין אין בקשות DNS להצגה. אפשר להחליק מטה כדי לרענן.</string>
     <string name="log_blocked_requests_ignored">\n\nבקשות חסומות לא יירשמו. יש להשבית תחילה את חסימת המודעות אם ברצונך לרשום גם אותן.</string>
     <!-- Sort -->
     <string name="log_sort_alphabetical">מיון אלפביתי</string>
