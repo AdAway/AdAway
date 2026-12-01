@@ -100,6 +100,8 @@ public class VpnConnectionMonitor {
      * Monitor the VPN network interface is still up while the VPN is running.
      */
     void monitor() {
+        // Each worker starts a new monitoring loop, so re-arm the monitor after a previous stop
+        this.running.set(true);
         try {
             while (this.running.get()) {
                 if (this.networkInterface != null && !this.networkInterface.isUp()) {
@@ -107,6 +109,8 @@ public class VpnConnectionMonitor {
                     Timber.i("VPN network interface %s is down. Starting VPN service…",
                             this.networkInterface == null ? "unset" : this.networkInterface.getName());
                     VpnServiceControls.start(this.context);
+                    // The restarted worker will run its own monitor
+                    return;
                 }
                 try {
                     Thread.sleep(CONNECTION_CHECK_DELAY_MS);

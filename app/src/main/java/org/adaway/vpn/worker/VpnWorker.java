@@ -18,6 +18,7 @@ import static android.system.OsConstants.ENETUNREACH;
 import static android.system.OsConstants.EPERM;
 import static android.system.OsConstants.POLLIN;
 import static android.system.OsConstants.POLLOUT;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.adaway.vpn.VpnStatus.RECONNECTING_NETWORK_ERROR;
 import static org.adaway.vpn.VpnStatus.RUNNING;
 import static org.adaway.vpn.VpnStatus.STARTING;
@@ -61,6 +62,10 @@ public class VpnWorker implements DnsPacketProxy.EventLoop {
      * Maximum packet size is constrained by the MTU, which is given as a signed short.
      */
     private static final int MAX_PACKET_SIZE = Short.MAX_VALUE;
+    /**
+     * Maximum time to wait for the previous worker to stop before starting a new one (in milliseconds).
+     */
+    private static final long WORKER_STOP_TIMEOUT_MS = 1000;
 
     /**
      * The VPN service, also used as {@link android.content.Context}.
@@ -119,6 +124,7 @@ public class VpnWorker implements DnsPacketProxy.EventLoop {
      */
     public void start() {
         Timber.d("Starting VPN thread…");
+        stopPreviousWorker();
         ExecutorService executor = Executors.newFixedThreadPool(2);
         executor.submit(this::work);
         executor.submit(this.connectionMonitor::monitor);
@@ -135,6 +141,28 @@ public class VpnWorker implements DnsPacketProxy.EventLoop {
         forceCloseTunnel();
         setExecutor(null);
         Timber.i("VPN thread stopped.");
+    }
+
+    /**
+     * Stop the previous worker, if any, and wait for it to end so it never overlaps with a new one.
+     */
+    private void stopPreviousWorker() {
+        ExecutorService oldExecutor = this.executor.getAndSet(null);
+        if (oldExecutor == null) {
+            return;
+        }
+        Timber.d("Stopping previous VPN worker…");
+        this.connectionMonitor.reset();
+        forceCloseTunnel();
+        oldExecutor.shutdownNow();
+        try {
+            if (!oldExecutor.awaitTermination(WORKER_STOP_TIMEOUT_MS, MILLISECONDS)) {
+                Timber.w("Previous VPN worker did not stop in time.");
+            }
+        } catch (InterruptedException e) {
+            Timber.d(e, "Interrupted while waiting for previous VPN worker to stop.");
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
