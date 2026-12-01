@@ -143,9 +143,17 @@ public class VpnService extends android.net.VpnService implements Handler.Callba
     }
 
     @Override
+    public void onRevoke() {
+        Timber.i("VPN service revoked by system.");
+        stopVpn();
+        super.onRevoke();
+    }
+
+    @Override
     public void onDestroy() {
         Timber.d("Destroying VPN service…");
         unregisterNetworkCallback();
+        this.vpnWorker.stop();
         Timber.d("Destroyed VPN service.");
     }
 
@@ -205,6 +213,9 @@ public class VpnService extends android.net.VpnService implements Handler.Callba
         switch (status) {
             case STARTING:
             case RUNNING:
+            case WAITING_FOR_NETWORK:
+            case RECONNECTING:
+            case RECONNECTING_NETWORK_ERROR:
                 notificationManager.cancel(VPN_RESUME_SERVICE_NOTIFICATION_ID);
                 startForeground(VPN_RUNNING_SERVICE_NOTIFICATION_ID, notification);
                 break;
@@ -300,20 +311,25 @@ public class VpnService extends android.net.VpnService implements Handler.Callba
     }
 
     private void addNetworkType(NetworkType type) {
-        boolean noNetwork = this.availableNetworkTypes.isEmpty();
-        this.availableNetworkTypes.add(type);
-        if (noNetwork) {
+        boolean added = this.availableNetworkTypes.add(type);
+        if (!PreferenceHelper.getVpnServiceStatus(this).isStarted()) {
+            return;
+        }
+        if (added) {
             Timber.d("Reconnecting VPN on network %s.", type);
             reconnect();
         }
     }
 
     private void removeNetworkType(NetworkType type) {
-        this.availableNetworkTypes.remove(type);
+        boolean removed = this.availableNetworkTypes.remove(type);
+        if (!PreferenceHelper.getVpnServiceStatus(this).isStarted()) {
+            return;
+        }
         if (this.availableNetworkTypes.isEmpty()) {
             Timber.d("Waiting for network…");
             waitForNetVpn();
-        } else {
+        } else if (removed) {
             reconnect();
         }
     }
