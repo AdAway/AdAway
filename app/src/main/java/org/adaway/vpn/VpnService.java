@@ -93,12 +93,17 @@ public class VpnService extends android.net.VpnService implements Handler.Callba
      * Handler related.
      */
     private static final int VPN_STATUS_UPDATE_MESSAGE_TYPE = 0;
+    /**
+     * Delay to coalesce network change events before reconnecting (in milliseconds).
+     */
+    private static final long RECONNECT_DEBOUNCE_DELAY_MS = 1500;
 
     private final MyHandler handler;
     private final NetworkTypeCallback wifiNetworkCallback;
     private final NetworkTypeCallback cellularNetworkCallback;
     private final Set<NetworkType> availableNetworkTypes;
     private final VpnWorker vpnWorker;
+    private final Runnable reconnectTask = this::reconnect;
 
     /**
      * Constructor.
@@ -152,6 +157,7 @@ public class VpnService extends android.net.VpnService implements Handler.Callba
     @Override
     public void onDestroy() {
         Timber.d("Destroying VPN service…");
+        cancelReconnect();
         unregisterNetworkCallback();
         this.vpnWorker.stop();
         Timber.d("Destroyed VPN service.");
@@ -189,6 +195,7 @@ public class VpnService extends android.net.VpnService implements Handler.Callba
 
     private void stopVpn() {
         Timber.d("Stopping VPN service…");
+        cancelReconnect();
         PreferenceHelper.setVpnServiceStatus(this, STOPPED);
         this.vpnWorker.stop();
         stopForeground(true);
@@ -198,6 +205,7 @@ public class VpnService extends android.net.VpnService implements Handler.Callba
     }
 
     private void waitForNetVpn() {
+        cancelReconnect();
         this.vpnWorker.stop();
         updateVpnStatus(WAITING_FOR_NETWORK);
     }
@@ -205,6 +213,15 @@ public class VpnService extends android.net.VpnService implements Handler.Callba
     private void reconnect() {
         updateVpnStatus(RECONNECTING);
         this.vpnWorker.start();
+    }
+
+    private void scheduleReconnect() {
+        this.handler.removeCallbacks(this.reconnectTask);
+        this.handler.postDelayed(this.reconnectTask, RECONNECT_DEBOUNCE_DELAY_MS);
+    }
+
+    private void cancelReconnect() {
+        this.handler.removeCallbacks(this.reconnectTask);
     }
 
     private void updateVpnStatus(VpnStatus status) {
@@ -317,7 +334,7 @@ public class VpnService extends android.net.VpnService implements Handler.Callba
         }
         if (added) {
             Timber.d("Reconnecting VPN on network %s.", type);
-            reconnect();
+            scheduleReconnect();
         }
     }
 
@@ -330,7 +347,7 @@ public class VpnService extends android.net.VpnService implements Handler.Callba
             Timber.d("Waiting for network…");
             waitForNetVpn();
         } else if (removed) {
-            reconnect();
+            scheduleReconnect();
         }
     }
 
