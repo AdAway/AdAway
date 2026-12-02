@@ -15,6 +15,45 @@
 
 Current evidence and lane ownership: `tasks/audit-2026-11-25/README.md`.
 
+### Frozen non-root release candidate: 13.5.12b
+
+- [x] Preserve filter checkmarks within the current Discover tab activity;
+  keep already-filtered-out rows out of the selection. Check the original
+  bulk job and membership, not just the enabled action.
+- [x] Replace the reproduced restored-document access diagnostic with a
+  translated recovery action. Verify the actual signed APK: pick the file
+  again, update the same selected source, and recover its one host.
+- [x] Verify the 130512 APK signer, signed beta metadata, checksums, SBOM and
+  artifact boundary. [Release identity and test scope](audit-2026-11-25/deep-signoff/ship12-release.md).
+- [x] Complete local beta acceptance on frozen 12b: signed upgrade and VPN
+  retry, checked-row scope and document regrant; 773 passed, 25 skipped,
+  zero failed on each final Android 11/14 debug suite. The prior failed
+  harness runs and their corrections are recorded separately.
+- [ ] Protected publication: checks on the final cumulative branch, reviewed
+  merge, signed tag and verification of the actual public download. Local
+  verification is not hosted provenance. Do not merge the ancestor PR as a
+  separate prerequisite.
+
+### Local 13.5.11b: finite non-root beta exit
+
+- [x] Record the signed 10b document process-death, offline URL retry and
+  fresh-profile manual backup results in the [11b status and QA map](audit-2026-11-25/deep-signoff/ship11-map.md).
+  10b had B10-UX-001 (#32): the retry succeeded but the old offline banner
+  remained. The focused fix is verified; this is not an 11b APK test.
+- [x] Reconcile the two 10b default suites: 225/260 controls had a linked
+  passing check on both, not 225 complete workflows. The map identifies
+  all 35 others and separates prior manual/opt-in evidence from default passes.
+- [x] Verify local signed 13.5.11b (130511), same pinned signer, signed beta
+  metadata, checksums, SBOM and artifact boundary. The map links both reports
+  and records the exact APK hash; there is no hosted provenance.
+- [x] Sign off the #32 fix on 11b: 771 passed, 25 skipped on each of Android
+  11/14. On the signed APK, offline rules survived, retry cleared the warning
+  and the VPN blocked the listed host while Chrome rendered the control.
+  Keep 11b as the comparison build, not the tag for the follow-up UI fixes.
+- [ ] Continue the deep audit on the map's ranked follow-ups, not by replaying
+  signed 10b evidence. Physical/OEM testing is deferred; root operation is
+  excluded. Neither the entire audit nor stable readiness is a local beta gate.
+
 Historical 13.5.5b candidate results and limits: [November validation](audit-2026-11-25/validation.md#candidate-1355b).
 Protected merge and beta delivery: [publication follow-up](audit-2026-11-25/validation.md#publication-follow-up).
 Verified publication: [13.5.8b](https://github.com/stevesolun/AdAway/releases/tag/v13.5.8b).
@@ -43,10 +82,11 @@ Finding and fix status: [bug register](audit-2026-11-25/bugs.csv).
   batch locally; see the [recorded integration results and revision limits](audit-2026-11-25/deep-signoff/post8b-freshness.md#post-release-integration).
   The public 8b tag does not contain these later changes. Protected delivery
   is separate.
-- [ ] Close the highest-priority gaps in the [control-by-control handoff](audit-2026-11-25/deep-signoff/post8b-unmapped-controls.csv):
-  failed or conflicting individual subscriptions, saved profile confirmations
-  (empty, missing or changed lists), and scheduled/notification outcomes.
-  Use the handoff's per-control evidence and remaining-step dispositions.
+- [ ] Continue the [control-by-control handoff](audit-2026-11-25/deep-signoff/post8b-unmapped-controls.csv)
+  against the [later journey results](audit-2026-11-25/deep-signoff/post31-journeys.md):
+  prioritize conflicts during active retrieval, interrupted profile writes
+  and actual timed delivery. Do not requeue tested previews or notification
+  paths solely because the default suites lack a passing link.
   Physical-phone testing is deferred; a retailer challenge is not a DNS verdict.
 
 The bounded beta release does not complete this ongoing audit.
