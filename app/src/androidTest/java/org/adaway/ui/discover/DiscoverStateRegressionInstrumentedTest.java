@@ -29,6 +29,7 @@ import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
 import androidx.lifecycle.Lifecycle;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -37,6 +38,7 @@ import androidx.work.WorkInfo;
 import androidx.work.WorkManager;
 
 import com.google.android.material.checkbox.MaterialCheckBox;
+import com.google.android.material.appbar.AppBarLayout;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.materialswitch.MaterialSwitch;
@@ -47,11 +49,13 @@ import org.adaway.db.AppDatabase;
 import org.adaway.db.dao.HostsSourceDao;
 import org.adaway.db.entity.HostsSource;
 import org.adaway.model.source.SourceModel;
+import org.adaway.model.source.FilterListsDirectoryApi;
 import org.adaway.model.source.SourceUpdateService;
 import org.adaway.testing.InstrumentedTestState;
 import org.adaway.testing.UiEvidence;
 import org.adaway.ui.home.HomeActivity;
 import org.adaway.ui.hosts.FilterListsSubscribeAllWorker;
+import org.adaway.ui.hosts.DiscoverBulkUpdateRecorder;
 import org.adaway.ui.hosts.FilterSetStore;
 import org.adaway.ui.source.SourceEditActivity;
 import org.adaway.util.AppExecutors;
@@ -538,6 +542,171 @@ public class DiscoverStateRegressionInstrumentedTest {
     }
 
     @Test
+    public void idleTabReturnKeepsOnlyUnprunedChecksUntilActivityFinishes() {
+        networkLists = LISTS;
+        releaseRefresh.countDown();
+        try (ActivityScenario<HomeActivity> scenario = ActivityScenario.launch(HomeActivity.class)) {
+            enterDiscoverTab(scenario);
+            selectEnglishAndGermanHosts(scenario);
+            scenario.onActivity(a -> ((EditText) a.findViewById(R.id.filterlistsSearchEditText))
+                    .setText("German"));
+            waitForCount(scenario, 1);
+            scenario.onActivity(a -> ((EditText) a.findViewById(R.id.filterlistsSearchEditText))
+                    .setText(""));
+            waitForCount(scenario, 4);
+            assertChecked(scenario, 0, false);
+            assertChecked(scenario, 2, true);
+            leaveDiscoverTab(scenario);
+            enterDiscoverTab(scenario);
+            assertChecked(scenario, 0, false);
+            assertChecked(scenario, 2, true);
+            assertTrue(work(FilterListsSubscribeAllWorker.UNIQUE_WORK_NAME).isEmpty());
+        }
+        try (ActivityScenario<HomeActivity> fresh = ActivityScenario.launch(HomeActivity.class)) {
+            enterDiscoverTab(fresh);
+            assertChecked(fresh, 2, false);
+        }
+    }
+
+    @Test
+    public void activeDetailTabReturnKeepsChecksAndOriginalBulkMembership() throws Exception {
+        seedSource(101, URL_A);
+        int originalSource = sourceDao.getByUrl(URL_A).orElseThrow().getId();
+        networkLists = LISTS;
+        releaseRefresh.countDown();
+        holdDetail = new CountDownLatch(1);
+        String bulk = FilterListsSubscribeAllWorker.UNIQUE_WORK_NAME;
+        DiscoverBulkUpdateRecorder updates = new DiscoverBulkUpdateRecorder(sourceDao, cache,
+                new FilterListsDirectoryApi(sourceModel.getHttpClientForUi()));
+        try (ActivityScenario<HomeActivity> scenario = ActivityScenario.launch(HomeActivity.class)) {
+            enterDiscoverTab(scenario);
+            selectEnglishAndGermanHosts(scenario);
+            scenario.onActivity(a -> assertTrue(a.findViewById(R.id.filterlistsSubscribeVisibleButton)
+                    .performClick()));
+            clickDialogAction(context.getString(R.string.filterlists_confirm_subscribe_all_action));
+            assertTrue("No active detail retrieval", detailEntered.await(TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            List<WorkInfo> started = work(bulk);
+            assertEquals(1, started.size());
+            WorkInfo job = started.get(0);
+            assertEquals(WorkInfo.State.RUNNING, job.getState());
+            tapDisabledPrivacyCheckbox(scenario);
+            assertChecked(scenario, 3, false);
+            assertChecked(scenario, 0, true);
+            assertChecked(scenario, 2, true);
+            leaveDiscoverTab(scenario);
+            enterDiscoverTab(scenario);
+            waitForUi(scenario, "running job visible again", a ->
+                    a.findViewById(R.id.filterlistsCancelBulkButton).isShown());
+            List<WorkInfo> returned = work(bulk);
+            assertEquals(1, returned.size());
+            assertEquals(job.getId(), returned.get(0).getId());
+            assertEquals(WorkInfo.State.RUNNING, returned.get(0).getState());
+            List<Boolean> returnedChecks = Arrays.asList(isRowChecked(scenario, 0),
+                    isRowChecked(scenario, 1), isRowChecked(scenario, 2), isRowChecked(scenario, 3));
+
+            holdDetail.countDown();
+            waitFor("original job succeeded", () -> {
+                List<WorkInfo> finished = work(bulk);
+                return finished.size() == 1 && finished.get(0).getId().equals(job.getId())
+                        && finished.get(0).getState() == WorkInfo.State.SUCCEEDED;
+            });
+            assertEquals(Collections.singletonList("/lists/103"), requestedDetails);
+            assertEquals(2, sourceDao.getAll().size());
+            assertEquals(originalSource, sourceDao.getByUrl(URL_A).orElseThrow().getId());
+            assertEquals(Integer.valueOf(103), sourceDao.getByUrl(DETAIL_URL).orElseThrow().getFilterListId());
+            assertEquals("Expected one downstream update request", 1, updates.updateCount());
+            assertTrue("No real download work in the directory fixture",
+                    work(SourceUpdateService.WORK_NAME_NOW).isEmpty());
+            assertEquals("Checks on return while the detail request was held",
+                    Arrays.asList(true, false, true, false), returnedChecks);
+        } finally {
+            holdDetail.countDown();
+            try {
+                WorkManager.getInstance(context).cancelUniqueWork(bulk).getResult()
+                        .get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } finally {
+                updates.close();
+            }
+        }
+    }
+
+    private static void tapDisabledPrivacyCheckbox(ActivityScenario<HomeActivity> scenario) {
+        // A bound holder can be underneath the expanded Discover header at phone density.
+        scenario.onActivity(a -> {
+            ((AppBarLayout) a.findViewById(R.id.filterlistsAppBar)).setExpanded(false, false);
+            RecyclerView list = a.findViewById(R.id.filterlistsRecyclerView);
+            ((LinearLayoutManager) list.getLayoutManager()).scrollToPositionWithOffset(3, 0);
+        });
+        Rect target = new Rect();
+        waitForUi(scenario, "visible disabled Privacy checkbox", a -> {
+            RecyclerView list = a.findViewById(R.id.filterlistsRecyclerView);
+            RecyclerView.ViewHolder holder = list.findViewHolderForAdapterPosition(3);
+            if (holder == null || list.isLayoutRequested() || list.isAnimating()) return false;
+            View item = holder.itemView;
+            MaterialCheckBox box = item.findViewById(R.id.filterlistsItemSelectionCheckBox);
+            View snackbar = a.findViewById(com.google.android.material.R.id.snackbar_text);
+            return "Privacy English Safe".contentEquals(((TextView) item.findViewById(
+                    R.id.filterlistsItemName)).getText()) && !box.isChecked() && !box.isEnabled()
+                    && (snackbar == null || !snackbar.isShown()) && visibleScreenRect(box, target);
+        });
+        AtomicBoolean hit = new AtomicBoolean();
+        RecyclerView.OnItemTouchListener observer = new RecyclerView.SimpleOnItemTouchListener() {
+            @Override public boolean onInterceptTouchEvent(RecyclerView list, MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    View child = list.findChildViewUnder(event.getX(), event.getY());
+                    if (child != null && list.getChildAdapterPosition(child) == 3) {
+                        MaterialCheckBox box = child.findViewById(R.id.filterlistsItemSelectionCheckBox);
+                        int[] xy = new int[2];
+                        box.getLocationOnScreen(xy);
+                        Rect bounds = new Rect(xy[0], xy[1], xy[0] + box.getWidth(), xy[1] + box.getHeight());
+                        hit.set(!box.isEnabled() && bounds.contains((int) event.getRawX(), (int) event.getRawY())
+                                && (int) event.getRawX() == target.centerX()
+                                && (int) event.getRawY() == target.centerY());
+                        System.out.println("Privacy checkbox DOWN screen=" + event.getRawX() + ","
+                                + event.getRawY() + " bounds=" + bounds + " matched=" + hit.get());
+                    }
+                }
+                return false;
+            }
+        };
+        scenario.onActivity(a -> ((RecyclerView) a.findViewById(R.id.filterlistsRecyclerView))
+                .addOnItemTouchListener(observer));
+        try {
+            tapCenter(target);
+            assertTrue("Injected DOWN must reach the intended disabled checkbox in the list", hit.get());
+        } finally {
+            scenario.onActivity(a -> ((RecyclerView) a.findViewById(R.id.filterlistsRecyclerView))
+                    .removeOnItemTouchListener(observer));
+        }
+    }
+
+    private static void enterDiscoverTab(ActivityScenario<HomeActivity> scenario) {
+        scenario.onActivity(a -> a.findViewById(R.id.nav_discover).performClick());
+        waitForCount(scenario, 4);
+    }
+
+    private static void leaveDiscoverTab(ActivityScenario<HomeActivity> scenario) {
+        scenario.onActivity(a -> a.findViewById(R.id.nav_home).performClick());
+        waitForUi(scenario, "Home replaced Discover", a -> a.findViewById(R.id.protectionSwitch) != null
+                && a.findViewById(R.id.filterlistsRecyclerView) == null);
+    }
+
+    private static void selectEnglishAndGermanHosts(ActivityScenario<HomeActivity> scenario) {
+        for (int index : new int[]{0, 2}) {
+            scrollToRow(scenario, index);
+            scenario.onActivity(a -> {
+                View item = row(a, index);
+                String label = index == 0 ? "Regional English Safe" : "Regional German Safe";
+                assertEquals(label, ((TextView) item.findViewById(R.id.filterlistsItemName)).getText().toString());
+                MaterialCheckBox box = item.findViewById(R.id.filterlistsItemSelectionCheckBox);
+                assertTrue(box.isEnabled());
+                box.performClick();
+                assertTrue(box.isChecked());
+            });
+        }
+    }
+
+    @Test
     public void recreationPreservesCheckedIdsAndTagScope() {
         try (ActivityScenario<HomeActivity> scenario = launchDirectory()) {
             selectRegionalEnglishRows(scenario);
@@ -921,10 +1090,16 @@ public class DiscoverStateRegressionInstrumentedTest {
 
     private static void assertChecked(ActivityScenario<HomeActivity> scenario,
             int position, boolean expected) {
+        assertEquals("Selection at row " + position, expected, isRowChecked(scenario, position));
+    }
+
+    private static boolean isRowChecked(ActivityScenario<HomeActivity> scenario, int position) {
         scrollToRow(scenario, position);
-        scenario.onActivity(activity -> assertEquals(expected, ((MaterialCheckBox)
+        AtomicBoolean checked = new AtomicBoolean();
+        scenario.onActivity(activity -> checked.set(((MaterialCheckBox)
                 row(activity, position).findViewById(
                         R.id.filterlistsItemSelectionCheckBox)).isChecked()));
+        return checked.get();
     }
 
     private static void scrollToRow(ActivityScenario<HomeActivity> scenario, int position) {

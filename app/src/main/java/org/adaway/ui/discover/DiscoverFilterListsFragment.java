@@ -20,6 +20,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.Fragment;
+import androidx.lifecycle.ViewModel;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -95,7 +97,7 @@ public class DiscoverFilterListsFragment extends Fragment {
     private final Map<Integer, String> resolvedUrlCache = new HashMap<>();
     private final Map<Integer, String> existingFilterListUrlsById = new HashMap<>();
     private final Set<String> existingUrls = new HashSet<>();
-    private final Set<Integer> selectedListIds = new HashSet<>();
+    private Set<Integer> selectedListIds;
     private HostsSourceDao hostsSourceDao;
 
     // Tag/language/compat filter state
@@ -135,12 +137,23 @@ public class DiscoverFilterListsFragment extends Fragment {
 
     private Snackbar activeSnackbar;
 
+    /** Bottom navigation replaces the Discover tab. Keep its checks only for this activity. */
+    public static final class TabSelection extends ViewModel {
+        private final Set<Integer> checkedIds = new HashSet<>();
+    }
+
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        selectedListIds = getParentFragment() instanceof DiscoverFragment
+                ? new ViewModelProvider(requireActivity()).get(TabSelection.class).checkedIds
+                : new HashSet<>();
         if (savedInstanceState == null) return;
         ArrayList<Integer> selectedIds = savedInstanceState.getIntegerArrayList(STATE_SELECTED_IDS);
-        if (selectedIds != null) selectedListIds.addAll(selectedIds);
+        if (selectedIds != null) {
+            selectedListIds.clear();
+            selectedListIds.addAll(selectedIds);
+        }
         selectedTagId = savedInstanceState.getInt(STATE_TAG_ID);
         selectedLanguageId = savedInstanceState.getInt(STATE_LANGUAGE_ID);
         mSearchQuery = savedInstanceState.getString(STATE_QUERY, "");

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Discover keeps checked filters when you visit another tab and return, even
+  while a bulk update is running. A fresh activity starts with no checks.
+- When a restored local filter needs Android's file permission again, Sources
+  tells you to choose the file instead of showing a clipped provider error.
 - After **Update all** succeeds online, Sources clears the earlier offline
   warning. A failed retry or a newer check keeps its own feedback.
 - Picking a local filter file no longer gives AdAway lasting read access

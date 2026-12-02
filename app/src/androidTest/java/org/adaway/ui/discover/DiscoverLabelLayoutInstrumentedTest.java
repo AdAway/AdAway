@@ -28,6 +28,7 @@ import org.junit.runner.RunWith;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -88,6 +89,8 @@ public class DiscoverLabelLayoutInstrumentedTest {
             assertEquals(orientation, context.getResources().getConfiguration().orientation);
 
             DiscoverFilterListsFragment fragment = new ContextOnlyDirectory(context);
+            // This geometry fixture binds without attaching the fragment or calling onCreate.
+            setField(fragment, "selectedListIds", new HashSet<Integer>());
             List<ListSummary> filtered = field(fragment, "filtered");
             filtered.add(new ListSummary(LIST_ID, NAME, "Fixture row with real adapter content",
                     new int[]{1, 2}, new int[0], new int[0]));
