@@ -113,7 +113,8 @@ public class HostsStartupCheckInstrumentedTest {
             }
             return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
                     .code(200).message("fixture").header("Last-Modified", modified)
-                    .body(ResponseBody.create(null, new byte[0])).build();
+                    .body(ResponseBody.create(null, chain.request().method().equals("GET")
+                            ? "0.0.0.0 banner-fixture.example\n" : "")).build();
         }).build();
         oldHead = swap(SourceModel.class, app.getSourceModel(), "cachedHeadClient", local);
         oldBody = swap(SourceModel.class, app.getSourceModel(), "cachedHttpClient", local);
@@ -274,15 +275,7 @@ public class HostsStartupCheckInstrumentedTest {
     @Test public void offlineSourcesCheckExplainsFailureAndRetryUsesRestoredConnection() throws Exception {
         SourceModel online = app.getSourceModel();
         AtomicBoolean disconnected = new AtomicBoolean(true);
-        Context offline = new ContextWrapper(app) {
-            @Override public Object getSystemService(String name) {
-                return CONNECTIVITY_SERVICE.equals(name) && disconnected.get()
-                        ? null : super.getSystemService(name);
-            }
-        };
-        SourceModel sourceModel = new SourceModel(offline);
-        swap(SourceModel.class, sourceModel, "cachedHeadClient", online.getHttpClientForUi());
-        swap(AdAwayApplication.class, app, "sourceModel", sourceModel);
+        installSwitchableConnection(disconnected);
         try (ActivityScenario<HomeActivity> home = ActivityScenario.launch(launcher())) {
             home.onActivity(a -> a.findViewById(R.id.nav_sources).performClick());
             clickSourcesCheck(home);
@@ -305,6 +298,48 @@ public class HostsStartupCheckInstrumentedTest {
                 assertFalse(a.findViewById(R.id.source_metadata_check_status).isShown());
             });
             home.recreate();
+            home.onActivity(a -> assertFalse(a.findViewById(R.id.source_metadata_check_status).isShown()));
+        } finally {
+            swap(AdAwayApplication.class, app, "sourceModel", online);
+        }
+    }
+
+    private void installSwitchableConnection(AtomicBoolean disconnected) throws Exception {
+        SourceModel model = new SourceModel(new ContextWrapper(app) {
+            @Override public Object getSystemService(String name) {
+                return CONNECTIVITY_SERVICE.equals(name) && disconnected.get()
+                        ? null : super.getSystemService(name);
+            }
+        });
+        OkHttpClient client = app.getSourceModel().getHttpClientForUi();
+        swap(SourceModel.class, model, "cachedHeadClient", client);
+        swap(SourceModel.class, model, "cachedHttpClient", client);
+        swap(AdAwayApplication.class, app, "sourceModel", model);
+    }
+
+    @Test public void fullRetrievalRetiresOfflineBannerButNotPendingProtection() throws Exception {
+        SourceModel online = app.getSourceModel();
+        AtomicBoolean disconnected = new AtomicBoolean(true);
+        installSwitchableConnection(disconnected);
+        try (ActivityScenario<HomeActivity> home = ActivityScenario.launch(launcher())) {
+            home.onActivity(a -> a.findViewById(R.id.nav_sources).performClick());
+            clickSourcesCheck(home);
+            assertSourceMessage(home, R.string.error_no_connection_message);
+            clickSourcesAction(home, R.string.menu_update_all);
+            assertSourceMessage(home, R.string.notification_configuration_failed);
+            assertSourceMessage(home, R.string.error_no_connection_message);
+            assertEquals(0, otherRequests.get());
+
+            disconnected.set(false);
+            clickSourcesAction(home, R.string.menu_update_all);
+            assertSourceMessage(home, R.string.notification_configuration_changed);
+            assertEquals(1, protection.applies.get());
+            assertEquals(1, otherRequests.get());
+            assertEquals(1, dao.getByUrl(URL).orElseThrow().getSize());
+            home.onActivity(a -> assertFalse("Successful full retrieval must retire the offline check",
+                    a.findViewById(R.id.source_metadata_check_status).isShown()));
+            home.recreate();
+            assertSourceMessage(home, R.string.notification_configuration_changed);
             home.onActivity(a -> assertFalse(a.findViewById(R.id.source_metadata_check_status).isShown()));
         } finally {
             swap(AdAwayApplication.class, app, "sourceModel", online);
@@ -409,6 +444,10 @@ public class HostsStartupCheckInstrumentedTest {
     }
 
     private void clickSourcesCheck(ActivityScenario<HomeActivity> home) {
+        clickSourcesAction(home, R.string.menu_check_updates);
+    }
+
+    private void clickSourcesAction(ActivityScenario<HomeActivity> home, int actionLabel) {
         // Connect accessibility before opening the popup; attaching can change the focused window.
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         AtomicBoolean opened = new AtomicBoolean();
@@ -428,7 +467,7 @@ public class HostsStartupCheckInstrumentedTest {
             if (!opened.get()) SystemClock.sleep(25);
         } while (!opened.get() && SystemClock.elapsedRealtime() < deadline);
         assertTrue("Sources did not open its overflow menu", opened.get());
-        String label = app.getString(R.string.menu_check_updates);
+        String label = app.getString(actionLabel);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             VisibleTextAction.click(label);
             return;
@@ -465,7 +504,7 @@ public class HostsStartupCheckInstrumentedTest {
             });
             if (!selected.get()) SystemClock.sleep(25);
         } while (!selected.get() && SystemClock.elapsedRealtime() < deadline);
-        assertTrue("Missing enabled Check updates row; focused window=" + window.get(), selected.get());
+        assertTrue("Missing enabled " + label + " row; focused window=" + window.get(), selected.get());
     }
 
     private void assertSourceMessage(ActivityScenario<HomeActivity> home, int message) {

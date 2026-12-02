@@ -176,6 +176,30 @@ public class SourceUpdateCheckTest {
     }
 
     @Test
+    public void olderRetrievalCannotDismissANewerCheckOrItsIdenticalFailure() throws Exception {
+        QueuedExecutor worker = new QueuedExecutor();
+        QueuedExecutor main = new QueuedExecutor();
+        SourceUpdateCheck check = new SourceUpdateCheck(() -> {
+            throw new HostErrorException(HostError.NO_CONNECTION);
+        }, worker, main);
+        check.start();
+        worker.runNext();
+        main.runNext();
+        long beforeRetrieval = check.getMessageRevision();
+
+        check.start();
+        check.retireOfflineResult(beforeRetrieval);
+        main.runNext();
+        assertEquals(Integer.valueOf(R.string.status_check), check.getMessage().getValue());
+
+        worker.runNext();
+        check.retireOfflineResult(beforeRetrieval);
+        main.runNext(); // New check completes with the same message as the old check.
+        main.runNext(); // Late retrieval completion must not dismiss it.
+        assertEquals(Integer.valueOf(R.string.error_no_connection_message), check.getMessage().getValue());
+    }
+
+    @Test
     public void unexpectedFailureReleasesOwnershipForRetry() throws Exception {
         AtomicInteger scans = new AtomicInteger();
         QueuedExecutor worker = new QueuedExecutor();

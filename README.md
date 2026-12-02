@@ -53,7 +53,7 @@ Both modes block at the DNS level — no content injection, no HTTPS inspection.
 - **Categorized source view** — sources grouped and color-coded by category
 - **Custom lists** — compatible DNS-oriented lists with explicit hosts, domains, allowlist, or redirect rules
 - **One-tap subscribe / unsubscribe** from FilterLists.com directory
-- **Filter Sets** — save named presets, apply with one tap
+- **Filter Sets** — save named presets and review their changes before applying
 - **Scheduled updates** — daily or weekly automatic list refresh
 
 ### Performance
@@ -556,6 +556,10 @@ that type; inherited rules from a source or a broader rule are read-only here.
 Updates run in the background when due and Android permits the work, subject to
 network and storage constraints and the **Sync on unmetered network only**
 preference. The selected time is not an exact alarm.
+
+Renaming a saved set keeps its schedule history. If you replace a URL schedule
+while its download is running, that download does not count as the first run
+of the replacement schedule.
 
 ### Check If a Domain Is Blocked
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- After **Update all** succeeds online, Sources clears the earlier offline
+  warning. A failed retry or a newer check keeps its own feedback.
 - Picking a local filter file no longer gives AdAway lasting read access
   until you save it. Discarding the draft leaves existing permissions alone.
 - Turning a URL schedule off and back on, or deleting and re-adding it,

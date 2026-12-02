@@ -23,6 +23,8 @@ final class SourceUpdateCheck {
     private final Check check;
     private final Executor worker;
     private final Executor mainThread;
+    // Written only on the UI thread; a retrieval worker snapshots it before doing I/O.
+    private volatile long messageRevision;
 
     SourceUpdateCheck(Check check, Executor worker, Executor mainThread) {
         this.check = check;
@@ -34,17 +36,36 @@ final class SourceUpdateCheck {
         return message;
     }
 
+    long getMessageRevision() {
+        return messageRevision;
+    }
+
+    void retireOfflineResult(long priorRevision) {
+        mainThread.execute(() -> {
+            if (messageRevision == priorRevision
+                    && Objects.equals(message.getValue(), R.string.error_no_connection_message)) {
+                dismiss();
+            }
+        });
+    }
+
+    @UiThread
+    private void publish(Integer result) {
+        messageRevision++;
+        message.setValue(result);
+    }
+
     @UiThread
     void dismiss() {
         if (!Objects.equals(message.getValue(), R.string.status_check)) {
-            message.setValue(null);
+            publish(null);
         }
     }
 
     @UiThread
     void start() {
         if (Objects.equals(message.getValue(), R.string.status_check)) return;
-        message.setValue(R.string.status_check);
+        publish(R.string.status_check);
         try {
             worker.execute(() -> {
                 int result;
@@ -58,11 +79,11 @@ final class SourceUpdateCheck {
                     result = R.string.status_source_check_failed;
                 }
                 int terminalMessage = result;
-                mainThread.execute(() -> message.setValue(terminalMessage));
+                mainThread.execute(() -> publish(terminalMessage));
             });
         } catch (RejectedExecutionException error) {
             Timber.w(error, "Could not schedule the manual source update check.");
-            message.setValue(R.string.status_source_check_failed);
+            publish(R.string.status_source_check_failed);
         }
     }
 }

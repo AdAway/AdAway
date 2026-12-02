@@ -648,6 +648,7 @@ public class SourceModel {
     @Nullable
     public String retrieveHostsSourcesWithReceipt() throws HostErrorException {
         beginUpdateOperation("checkAndRetrieveHostsSources");
+        long checkRevision = this.manualUpdateCheck.getMessageRevision();
         SupportSQLiteDatabase writableDb = null;
         final SqlUpdateDeduper[] sqlDeduperRef = new SqlUpdateDeduper[1];
         final List<DownloadResult> downloads = Collections.synchronizedList(new ArrayList<>());
@@ -1034,6 +1035,8 @@ public class SourceModel {
             progressBuilder.setComplete(true);
             postMultiPhaseProgress(progressBuilder.build(), true);
             postIdleAfterTerminal();
+            // All enabled sources returned not-modified; no generation swap was necessary.
+            this.manualUpdateCheck.retireOfflineResult(checkRevision);
             return importedConfiguration;
         }
 
@@ -1086,6 +1089,9 @@ public class SourceModel {
         progressBuilder.setComplete(true);
         postMultiPhaseProgress(progressBuilder.build(), true);
         postIdleAfterTerminal();
+        if (totalFailed == 0 && !enabledUrlSources.isEmpty()) {
+            this.manualUpdateCheck.retireOfflineResult(checkRevision);
+        }
         return importedConfiguration;
         } finally {
             stopPipelineWorkers();
