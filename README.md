@@ -53,7 +53,7 @@ Both modes block at the DNS level — no content injection, no HTTPS inspection.
 - **Categorized source view** — sources grouped and color-coded by category
 - **Custom lists** — compatible DNS-oriented lists with explicit hosts, domains, allowlist, or redirect rules
 - **One-tap subscribe / unsubscribe** from FilterLists.com directory
-- **Filter Sets** — save named presets, apply with one tap
+- **Filter Sets** — save named presets and review their changes before applying
 - **Scheduled updates** — daily or weekly automatic list refresh
 
 ### Performance
@@ -447,6 +447,8 @@ subscriptions. Bulk subscribe processes DNS-safe formats by default. Use
 an individual switch to opt into domain extraction from a mixed-format list.
 Selecting a row is not itself a subscription. A browser-only list may have
 no DNS-compatible rules; choosing it cannot make those rules work at the domain level.
+Checked rows survive switching tabs and returning, including during a bulk update.
+Changing the search or filters can remove checks for hidden rows.
 After removal, **Show subscribed** reflects the saved sources before the rule
 rebuild finishes. **Last subscription** describes the previous addition,
 not how many sources are currently subscribed.
@@ -472,11 +474,25 @@ not how many sources are currently subscribed.
 The region or publisher does not matter; see the
 [filter rule capability matrix](docs/filter-rule-capabilities.md) for supported syntax
 and DNS limitations. To use a local list, choose **File** in the editor and select
-it with Android's picker.
+it with Android's picker. AdAway keeps lasting read access only when you save;
+discarding the draft leaves existing file permissions unchanged.
 Remote refreshes require a direct public HTTPS route. AdAway does not fetch
 private network addresses or silently bypass a required system proxy.
 
 ### Source Update Feedback
+
+**Sources → ⋮ → Check updates** checks source freshness without importing rules
+or applying protection. It shows whether updates are available, no update was
+found, or the check failed (including when offline). The status survives rotation
+and leaving or reopening Sources while the app process remains alive. Repeated
+taps share an in-progress check. Once it finishes, **Close** dismisses the result
+without dismissing a pending **Apply**; use **Check updates** again to retry.
+
+A fully successful refresh of all enabled sources that includes a network source
+also clears the offline check warning that existed when the refresh began, even
+if the server reports that its rules are unchanged. Failed or canceled refreshes,
+file-only refreshes, and per-source **Update** actions do not clear it. A newer check's
+feedback and pending **Apply** changes remain independent.
 
 In VPN mode, automatic refreshes, including scheduled updates and downloads after
 subscribing or saving a source, refresh the rules without turning an off VPN on. Home reports
@@ -484,6 +500,11 @@ subscribing or saving a source, refresh the rules without turning an off VPN on.
 off. Returning to Home does not request VPN consent or enable protection. To enable
 it, use the protection switch and approve Android's consent dialog when requested;
 canceling the dialog cancels the enable request.
+
+In Discover, Custom Rules and DNS Log, **Apply** reports **VPN start requested**
+if Android accepts the request before the tunnel is established. Check Home to
+see whether protection is on. If no blocking method is configured, Apply reports
+**Protection method: not configured**.
 
 A successful import or **Update all** clears the Sources **Apply** prompt only for
 the selection actually imported and, in VPN mode, after AdAway's tunnel is
@@ -498,8 +519,8 @@ When another update already owns the operation, Sources reports that it is busy
 instead of reporting a download failure.
 
 Closing AdAway or removing its task does not clear **Apply** for a checked source
-whose rules have not been imported. Reopening an already-applied selection does
-not create a new prompt.
+whose rules have not been imported, including selections made through a saved
+filter set. Reopening an already-applied selection does not create a new prompt.
 
 When Home reports a failed source download, tap **Sources** to inspect each source's
 error, correct or disable the failing source, then apply again. A source failure does
@@ -545,6 +566,10 @@ Updates run in the background when due and Android permits the work, subject to
 network and storage constraints and the **Sync on unmetered network only**
 preference. The selected time is not an exact alarm.
 
+Renaming a saved set keeps its schedule history. If you replace a URL schedule
+while its download is running, that download does not count as the first run
+of the replacement schedule.
+
 ### Check If a Domain Is Blocked
 
 **Domain Checker (no API key needed):**
@@ -573,7 +598,9 @@ broader suffix rules remain intact.
 
 Restoring a source with the same URL updates its configuration while retaining its
 identity. Download newly restored sources or sources whose rule format changed, then
-apply. File-source read permission must be granted again when it is no longer available.
+apply. When a restored file source no longer has read permission, Sources asks you
+to choose the file again. Open its editor, choose the file with Android's picker,
+and save to grant access again. Renaming the source alone does not require that grant.
 
 Android's system backup, when enabled and available, also includes app preferences,
 saved filter sets, and global and per-source schedules. After Android restores that

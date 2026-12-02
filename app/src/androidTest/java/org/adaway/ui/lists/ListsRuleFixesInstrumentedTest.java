@@ -12,12 +12,18 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.app.Application;
+import android.app.Instrumentation;
+import android.app.SearchManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Resources;
+import android.database.Cursor;
+import android.database.DatabaseUtils;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.view.ActionMode;
@@ -27,11 +33,15 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.view.inspector.WindowInspector;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.TextView;
 
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.RecyclerView;
@@ -53,6 +63,7 @@ import org.adaway.db.entity.HostsSource;
 import org.adaway.db.entity.ListType;
 import org.adaway.db.entity.RuleKind;
 import org.adaway.testing.InstrumentedTestState;
+import org.adaway.ui.home.HomeActivity;
 import org.adaway.ui.lists.type.AbstractListFragment;
 import org.adaway.util.AppExecutors;
 import org.junit.After;
@@ -61,6 +72,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -317,6 +329,134 @@ public class ListsRuleFixesInstrumentedTest {
         assertEquals(BLOCKED, selected.getType());
         assertTrue(selected.isEnabled());
         assertEquals(HOST, selected.getHost());
+    }
+
+    @Test(timeout = 90_000)
+    public void toolbarImeSearchClearsOnFirstBackAndReturnsHomeOnSecond() throws Exception {
+        exerciseToolbarSearchBack(false);
+    }
+
+    @Test(timeout = 90_000)
+    public void toolbarEnterSearchClearsOnFirstBackAndReturnsHomeOnSecond() throws Exception {
+        exerciseToolbarSearchBack(true);
+    }
+
+    private void exerciseToolbarSearchBack(boolean hardwareEnter) throws Exception {
+        org.adaway.helper.PreferenceHelper.setAbBlockMethod(context,
+                org.adaway.model.adblocking.AdBlockMethod.VPN);
+        String query = "needle";
+        String blocked = "needle-block.invalid", otherBlock = "other-block.invalid";
+        String redirect = "needle-redirect.invalid", otherRedirect = "other-redirect.invalid";
+        insertRule(BLOCKED, blocked, USER_SOURCE_ID);
+        insertRule(BLOCKED, otherBlock, SOURCE);
+        insertRule(REDIRECTED, redirect, SOURCE);
+        insertRule(REDIRECTED, otherRedirect, USER_SOURCE_ID);
+        List<String> before = storedRuleRows();
+        assertEquals(4, before.size());
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        try (ActivityScenario<HomeActivity> origin = ActivityScenario.launch(HomeActivity.class)) {
+            HomeActivity[] home = new HomeActivity[1];
+            origin.onActivity(activity -> home[0] = activity);
+            tapVisibleControl(home[0], R.id.blockedHostCardView);
+            awaitRow(BLOCKED_HOSTS_TAB, blocked, true);
+            awaitRow(BLOCKED_HOSTS_TAB, otherBlock, true);
+            ListsActivity lists = currentActivity();
+            onMain(() -> assertFalse(Intent.ACTION_SEARCH.equals(lists.getIntent().getAction())));
+
+            tapVisibleControl(lists, R.id.menu_search);
+            // This is the platform SearchView's editor, not the Material field on each tab.
+            int toolbarEditorId = Resources.getSystem().getIdentifier("search_src_text", "id", "android");
+            assertTrue("Framework SearchView editor ID", toolbarEditorId != 0);
+            tapVisibleControl(lists, toolbarEditorId);
+            await("focused toolbar editor", () -> onMainResult(() ->
+                    lists.findViewById(toolbarEditorId).isFocused()));
+            inst.sendStringSync(query);
+            onMain(() -> {
+                EditText toolbarEditor = lists.findViewById(toolbarEditorId);
+                assertSame(toolbarEditor, lists.getCurrentFocus());
+                assertEquals(query, toolbarEditor.getText().toString());
+                assertEquals("", editor(lists, BLOCKED_HOSTS_TAB).getText().toString());
+                if (!hardwareEnter) {
+                    EditorInfo info = new EditorInfo();
+                    InputConnection input = toolbarEditor.onCreateInputConnection(info);
+                    assertNotNull(input);
+                    assertEquals(EditorInfo.IME_ACTION_SEARCH,
+                            info.imeOptions & EditorInfo.IME_MASK_ACTION);
+                    assertTrue(input.performEditorAction(EditorInfo.IME_ACTION_SEARCH));
+                }
+            });
+            if (hardwareEnter) inst.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER);
+
+            awaitOnlyRow(BLOCKED_HOSTS_TAB, blocked, otherBlock);
+            onActivity(activity -> {
+                assertSame("singleTop must reuse Lists", lists, activity);
+                Intent intent = activity.getIntent();
+                assertEquals(Intent.ACTION_SEARCH, intent.getAction());
+                assertEquals(activity.getComponentName(), intent.getComponent());
+                assertEquals(query, intent.getStringExtra(SearchManager.QUERY));
+                assertEquals(query, editor(activity, BLOCKED_HOSTS_TAB).getText().toString());
+            });
+            await("submitted editor's keyboard dismissed", () -> onMainResult(() -> {
+                WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(
+                        lists.getWindow().getDecorView());
+                return lists.hasWindowFocus() && insets != null
+                        && !insets.isVisible(WindowInsetsCompat.Type.ime());
+            }));
+            tapVisibleControl(lists, R.id.lists_navigation_redirected);
+            await("Redirected tab selected", () -> onMainResult(() -> {
+                ViewPager2 pager = lists.findViewById(R.id.lists_view_pager);
+                return pager.getCurrentItem() == REDIRECTED_HOSTS_TAB
+                        && pager.getScrollState() == ViewPager2.SCROLL_STATE_IDLE;
+            }));
+            awaitOnlyRow(REDIRECTED_HOSTS_TAB, redirect, otherRedirect);
+            onActivity(activity -> assertEquals(query, editor(activity, REDIRECTED_HOSTS_TAB)
+                    .getText().toString()));
+            assertEquals("Submit and tab change", before, storedRuleRows());
+
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            awaitRow(REDIRECTED_HOSTS_TAB, otherRedirect, true);
+            awaitRow(REDIRECTED_HOSTS_TAB, redirect, true);
+            onActivity(activity -> {
+                assertSame(lists, activity);
+                assertEquals(REDIRECTED_HOSTS_TAB, ((ViewPager2) activity.findViewById(
+                        R.id.lists_view_pager)).getCurrentItem());
+                assertEquals("", editor(activity, REDIRECTED_HOSTS_TAB).getText().toString());
+            });
+            assertEquals("First Back", before, storedRuleRows());
+
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            await("second Back returns to the original Home", () -> onMainResult(() ->
+                    lists.isDestroyed() && home[0].hasWindowFocus()
+                            && ActivityLifecycleMonitorRegistry.getInstance()
+                            .getLifecycleStageOf(home[0]) == Stage.RESUMED
+                            && home[0].findViewById(R.id.blockedHostCardView).isShown()));
+            awaitDisk();
+            assertEquals("Second Back", before, storedRuleRows());
+        }
+    }
+
+    private List<String> storedRuleRows() {
+        List<String> rows = new ArrayList<>();
+        try (Cursor cursor = database.getOpenHelper().getReadableDatabase()
+                .query("SELECT * FROM hosts_lists ORDER BY id")) {
+            while (cursor.moveToNext()) rows.add(DatabaseUtils.dumpCurrentRowToString(cursor));
+        }
+        return rows;
+    }
+
+    private static void tapVisibleControl(Activity activity, int id) {
+        int[] xy = new int[2];
+        await("visible " + activity.getResources().getResourceEntryName(id), () -> onMainResult(() -> {
+            View view = activity.findViewById(id);
+            Rect bounds = new Rect();
+            if (view == null || !view.isShown() || !view.hasWindowFocus() || !view.isEnabled()
+                    || !view.isClickable() || !view.getLocalVisibleRect(bounds)) return false;
+            view.getLocationOnScreen(xy);
+            xy[0] += bounds.centerX();
+            xy[1] += bounds.centerY();
+            return true;
+        }));
+        injectTap(xy[0], xy[1]);
     }
 
     @Test(timeout = 90_000)

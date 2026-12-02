@@ -2,13 +2,36 @@ package org.adaway.ui.hosts;
 
 import static org.junit.Assert.assertEquals;
 
+import org.adaway.R;
 import org.adaway.db.entity.HostsSource;
+import org.adaway.db.entity.SourceType;
 import org.adaway.model.source.FilterListCategory;
 import org.adaway.model.source.FilterListCatalog;
 import org.adaway.model.source.FilterListsSourceMetadata;
 import org.junit.Test;
 
 public class CategorizedSourcesAdapterTest {
+    @Test
+    public void onlyDocumentGrantDenialShowsFilePickerGuidance() {
+        String providerError = "Permission Denial: opening provider "
+                + "com.android.externalstorage.ExternalStorageProvider from "
+                + "ProcessRecord{c282e37 2860:org.adaway/u0a192} (pid=2860, uid=10192)";
+        String documentDenial = providerError
+                + " requires that you obtain access using ACTION_OPEN_DOCUMENT or related APIs";
+
+        assertEquals(R.string.source_edit_file_grant_denied,
+                CategorizedSourcesAdapter.downloadErrorResource(SourceType.FILE, documentDenial));
+        assertEquals(R.string.filter_source_download_error,
+                CategorizedSourcesAdapter.downloadErrorResource(SourceType.URL, documentDenial));
+        assertEquals(R.string.filter_source_download_error,
+                CategorizedSourcesAdapter.downloadErrorResource(SourceType.URL, "HTTP 403 Forbidden"));
+        assertEquals(R.string.filter_source_download_error,
+                CategorizedSourcesAdapter.downloadErrorResource(SourceType.FILE, "File not found"));
+        assertEquals(R.string.filter_source_download_error,
+                CategorizedSourcesAdapter.downloadErrorResource(SourceType.FILE,
+                        providerError + " that is not exported from UID 10028"));
+    }
+
     @Test
     public void sourceItemUsesFilterListsCategoryWhenDirectoryMetadataIsPresent() {
         HostsSource source = source("https://unlisted.example.test/hosts.txt");

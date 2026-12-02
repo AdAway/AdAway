@@ -34,7 +34,6 @@ import java.time.DayOfWeek;
 import java.time.format.TextStyle;
 import java.util.Locale;
 
-import static android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION;
 import static android.view.View.INVISIBLE;
 import static android.view.View.VISIBLE;
 import static java.util.Objects.requireNonNull;
@@ -83,6 +82,7 @@ public class SourceEditActivity extends AppCompatActivity {
     private boolean editing;
     private boolean formInitialized;
     private boolean restoringState;
+    private boolean filePicked;
     private HostsSource edited;
     private int initialFilterListId;
     @Nullable
@@ -133,6 +133,7 @@ public class SourceEditActivity extends AppCompatActivity {
         draft.putString("label", requireNonNull(this.binding.labelEditText.getText()).toString());
         draft.putString("url", requireNonNull(this.binding.locationEditText.getText()).toString());
         draft.putString("file", this.binding.fileLocationTextView.getText().toString());
+        draft.putBoolean("filePicked", this.filePicked);
         draft.putBoolean("isFile", this.binding.typeButtonGroup.getCheckedButtonId() == R.id.file_button);
         draft.putBoolean("allow", this.binding.allowFormatButton.isChecked());
         draft.putBoolean("redirect", this.binding.redirectedHostsCheckbox.isChecked());
@@ -162,13 +163,12 @@ public class SourceEditActivity extends AppCompatActivity {
                     this.binding.fileLocationTextView.setError(getString(R.string.source_edit_location_invalid));
                     return;
                 }
-                try {
-                    getContentResolver().takePersistableUriPermission(uri, FLAG_GRANT_READ_URI_PERMISSION);
-                } catch (SecurityException denied) {
+                if (!SourceDocumentAccess.canSelect(getContentResolver(), uri, data.getFlags())) {
                     this.binding.fileLocationTextView.setError(getString(R.string.source_edit_file_grant_denied));
                     return;
                 }
                 this.binding.fileLocationTextView.setText(uri.toString());
+                this.filePicked = true;
                 this.binding.fileLocationTextView.setError(null);
             }
         });
@@ -179,6 +179,7 @@ public class SourceEditActivity extends AppCompatActivity {
         int sourceId = intent.getIntExtra(SOURCE_ID, -1);
         this.editing = sourceId != -1;
         if (draft != null) {
+            this.filePicked = draft.getBoolean("filePicked");
             this.binding.labelEditText.setText(draft.getString("label"));
             this.binding.locationEditText.setText(draft.getString("url"));
             this.binding.fileLocationTextView.setText(draft.getString("file"));
@@ -378,7 +379,7 @@ public class SourceEditActivity extends AppCompatActivity {
             if (source == null) {
                 return true;
             }
-            this.mViewModel.saveSource(this.editing ? this.edited.getId() : -1, source);
+            this.mViewModel.saveSource(this.editing ? this.edited.getId() : -1, source, this.filePicked);
             return true;
         } else if (item.getItemId() == R.id.auto_update_action) {
             if (!this.editing) {

@@ -458,6 +458,8 @@ public class SecurityHardeningTest {
                         workflow.contains("scripts/generate-update-manifest.sh"));
         assertTrue("Release workflow must require a private manifest signing key.",
                 workflow.contains("UPDATE_MANIFEST_PRIVATE_KEY_BASE64 is required"));
+        assertFalse("Do not copy the private key into the release command line.",
+                workflow.contains("--private-key-base64"));
         assertTrue("Bash manifest wrapper must delegate to the canonical Java generator.",
                 manifestScript.contains("GenerateUpdateManifest.java") &&
                         manifestScript.contains("exec java"));
@@ -606,6 +608,7 @@ public class SecurityHardeningTest {
                     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
             ProcessResult result = runProcess(repo,
+                    java.util.Map.of("UPDATE_MANIFEST_PRIVATE_KEY_BASE64", privateKeyBase64),
                     javaCommand(),
                     repo.resolve("scripts/GenerateUpdateManifest.java").toString(),
                     "--apk", apk.toString(),
@@ -614,7 +617,6 @@ public class SecurityHardeningTest {
                     "--cert-sha256", certSha256,
                     "--apk-url", "https://github.com/stevesolun/AdAway/releases/download/" +
                             "v13.5.0/AdAway_13.5.0.apk",
-                    "--private-key-base64", privateKeyBase64,
                     "--public-key-base64", publicKeyBase64,
                     "--out", manifest.toString(),
                     "--channel", "stable",

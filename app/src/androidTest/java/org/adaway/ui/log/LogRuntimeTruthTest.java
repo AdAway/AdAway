@@ -13,6 +13,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.database.Cursor;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -146,6 +147,59 @@ public class LogRuntimeTruthTest {
         try (ActivityScenario<LogActivity> scenario = ActivityScenario.launch(LogActivity.class)) {
             LogActivity activity = waitForActivity(LogActivity.class);
             waitForVisibleText(activity, LOG_HOST);
+        }
+    }
+
+    @Test(timeout = 60_000)
+    public void clearFromToolbarAndPullToRefreshKeepRecordingAndRules() throws Exception {
+        recordFixtureDnsRequest();
+        VpnModel vpn = (VpnModel) application.getAdBlockModel();
+        vpn.setRecordingLogs(true);
+        String next = "fresh-log-after-clear.invalid";
+        try (ActivityScenario<LogActivity> screen = ActivityScenario.launch(LogActivity.class)) {
+            LogActivity activity = waitForActivity(LogActivity.class);
+            waitForVisibleText(activity, LOG_HOST);
+            clickAccessibilityText(context.getString(R.string.tcpdump_menu_clear));
+            waitForDiskIoIdle();
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            assertTrue("Clear must remove already recorded hosts", vpn.getLogs().isEmpty());
+            assertTrue("Clear must not stop recording", vpn.isRecordingLogs());
+            assertEquals(BLOCKED, hostEntryDao.getTypeForHost(LOG_HOST));
+            screen.onActivity(a -> {
+                TextView empty = a.findViewById(R.id.emptyTextView);
+                assertTrue("The empty state must be visible", empty.isShown());
+                assertEquals(a.getText(R.string.log_recording_empty), empty.getText());
+                assertEquals(a.getText(R.string.log_pause_action),
+                        a.findViewById(R.id.toggle_log_recording).getContentDescription());
+            });
+            vpn.getEntry(next);
+            AtomicReference<String> swipe = new AtomicReference<>();
+            screen.onActivity(a -> {
+                View panel = a.findViewById(R.id.swipeRefresh);
+                int[] origin = new int[2];
+                panel.getLocationOnScreen(origin);
+                int x = origin[0] + panel.getWidth() / 2;
+                swipe.set("input swipe " + x + " " + (origin[1] + panel.getHeight() / 5)
+                        + " " + x + " " + (origin[1] + panel.getHeight() * 4 / 5) + " 400");
+            });
+            try (var gesture = new ParcelFileDescriptor.AutoCloseInputStream(
+                    InstrumentationRegistry.getInstrumentation().getUiAutomation()
+                            .executeShellCommand(swipe.get()))) {
+                assertEquals(-1, gesture.read());
+            }
+            waitForVisibleText(activity, next);
+            screen.onActivity(a -> assertFalse(hasVisibleText(a.getWindow().getDecorView(), LOG_HOST)));
+            assertFalse(vpn.getLogs().contains(LOG_HOST));
+            assertTrue(vpn.isRecordingLogs());
+            assertEquals(BLOCKED, hostEntryDao.getTypeForHost(LOG_HOST));
+            clickAccessibilityText(context.getString(R.string.tcpdump_menu_clear));
+            waitForVisibleText(activity, context.getString(R.string.log_recording_empty));
+            clickAccessibilityText(context.getString(R.string.log_pause_action));
+            waitForVisibleText(activity, context.getString(R.string.log_start_recording));
+            assertFalse(vpn.isRecordingLogs());
+            clickAccessibilityText(context.getString(R.string.log_record_action));
+            waitForVisibleText(activity, context.getString(R.string.log_recording_empty));
+            assertTrue(vpn.isRecordingLogs());
         }
     }
 

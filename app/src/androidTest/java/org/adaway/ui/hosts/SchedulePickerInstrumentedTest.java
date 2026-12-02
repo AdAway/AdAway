@@ -1,19 +1,23 @@
 package org.adaway.ui.hosts;
 
 import static org.adaway.ui.hosts.ScheduleRegressionTestSupport.clickPickerRow;
+import static org.adaway.ui.hosts.ScheduleRegressionTestSupport.clickText;
 import static org.adaway.ui.hosts.ScheduleRegressionTestSupport.drainDiskAndMain;
 import static org.adaway.ui.hosts.ScheduleRegressionTestSupport.openToolbarPicker;
 import static org.adaway.ui.hosts.ScheduleRegressionTestSupport.waitFor;
 import static org.adaway.ui.hosts.ScheduleRegressionTestSupport.withDialogView;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.text.format.DateFormat;
 import android.view.KeyEvent;
 import android.widget.Button;
 import android.widget.ListView;
+import android.widget.TextView;
 import android.widget.TimePicker;
 
 import androidx.test.core.app.ActivityScenario;
@@ -26,6 +30,8 @@ import androidx.work.WorkManager;
 import org.adaway.R;
 import org.adaway.db.AppDatabase;
 import org.adaway.db.entity.HostsSource;
+import org.adaway.helper.PreferenceHelper;
+import org.adaway.model.adblocking.AdBlockMethod;
 import org.adaway.testing.InstrumentedTestState;
 import org.adaway.ui.home.HomeActivity;
 import org.adaway.util.Constants;
@@ -39,8 +45,10 @@ import java.time.LocalTime;
 import java.time.format.TextStyle;
 import java.util.Collections;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 @RunWith(AndroidJUnit4.class)
 @SdkSuppress(minSdkVersion = 29)
@@ -90,6 +98,76 @@ public class SchedulePickerInstrumentedTest {
             assertEquals(17, FilterSetStore.getScheduleHour(context, SET));
             assertEquals(23, FilterSetStore.getScheduleMinute(context, SET));
         }
+    }
+
+    @Test
+    public void managerConfirmsAndEditsDailyTimeWithoutChangingSourceSelection() throws Exception {
+        PreferenceHelper.setAbBlockMethod(context, AdBlockMethod.VPN);
+        FilterSetStore.setSchedule(context, SET, FilterSetStore.SCHEDULE_OFF);
+        // Exercise registration only, even if the selected minute passes during this test.
+        FilterSetStore.setLastRun(context, SET, System.currentTimeMillis() + TimeUnit.DAYS.toMillis(1));
+        insertDisabledMember();
+        Map<String, Boolean> selection = sourceSelection();
+        assertEquals(Boolean.FALSE, selection.get(URL));
+        assertDispatchers(0);
+
+        try (ActivityScenario<SchedulesActivity> screen = ActivityScenario.launch(SchedulesActivity.class)) {
+            openManagerDailyTime(screen, false);
+            confirmTime(screen, 20, 14);
+            assertDailySet(20, 14, selection);
+        }
+        try (ActivityScenario<SchedulesActivity> screen = ActivityScenario.launch(SchedulesActivity.class)) {
+            openManagerDailyTime(screen, true);
+            assertTime(screen, 20, 14);
+            confirmTime(screen, 20, 47);
+            assertDailySet(20, 47, selection);
+        }
+        try (ActivityScenario<SchedulesActivity> screen = ActivityScenario.launch(SchedulesActivity.class)) {
+            openManagerDailyTime(screen, true);
+            assertTime(screen, 20, 47);
+            clickTimeButton(screen, android.R.id.button2);
+            waitForScreen(screen);
+        }
+    }
+
+    private void openManagerDailyTime(ActivityScenario<?> screen, boolean scheduled) {
+        screen.onActivity(a -> {
+            TextView summary = a.findViewById(R.id.filterSetSchedulesSummary);
+            assertTrue(summary.isShown());
+            String expected = scheduled ? a.getResources().getQuantityString(
+                    R.plurals.schedule_filter_sets_count, 1, 1) : a.getString(R.string.schedule_off);
+            assertEquals(expected, summary.getText().toString());
+        });
+        clickText(context.getString(R.string.schedule_edit_filter_set));
+        clickPickerRow(screen, SET);
+        assertChoice(screen, scheduled ? FilterSetStore.SCHEDULE_DAILY : FilterSetStore.SCHEDULE_OFF,
+                R.string.filter_set_schedule_daily);
+        clickPickerRow(screen, context.getString(R.string.filter_set_schedule_daily));
+    }
+
+    private void confirmTime(ActivityScenario<?> screen, int hour, int minute) {
+        withDialogView(screen, TimePicker.class, null, picker -> {
+            assertEquals("Picker must follow the device clock format",
+                    DateFormat.is24HourFormat(picker.getContext()), picker.is24HourView());
+            picker.setHour(hour);
+            picker.setMinute(minute);
+        });
+        clickTimeButton(screen, android.R.id.button1);
+        waitForScreen(screen);
+    }
+
+    private Map<String, Boolean> sourceSelection() {
+        return AppDatabase.getInstance(context).hostsSourceDao().getAll().stream()
+                .collect(Collectors.toMap(HostsSource::getUrl, HostsSource::isEnabled));
+    }
+
+    private void assertDailySet(int hour, int minute, Map<String, Boolean> selection) throws Exception {
+        assertEquals(FilterSetStore.SCHEDULE_DAILY, FilterSetStore.getSchedule(context, SET));
+        assertEquals(hour, FilterSetStore.getScheduleHour(context, SET));
+        assertEquals(minute, FilterSetStore.getScheduleMinute(context, SET));
+        assertEquals(Collections.singleton(URL), FilterSetStore.getSetUrls(context, SET));
+        assertDispatchers(1);
+        assertEquals("Scheduling must not change enabled or disabled sources", selection, sourceSelection());
     }
 
     @Test
@@ -216,12 +294,16 @@ public class SchedulePickerInstrumentedTest {
         }
     }
 
-    private void seedUrlSchedule(long stamp) {
+    private void insertDisabledMember() {
         HostsSource source = new HostsSource();
         source.setLabel(SOURCE);
         source.setUrl(URL);
         source.setEnabled(false);
         AppDatabase.getInstance(context).hostsSourceDao().insert(source);
+    }
+
+    private void seedUrlSchedule(long stamp) {
+        insertDisabledMember();
         assertTrue(urlPrefs().edit().putInt("schedule_url_" + URL, FilterSetStore.SCHEDULE_DAILY)
                 .putInt("hour_url_" + URL, 21).putInt("minute_url_" + URL, 8)
                 .putLong("last_run_url_" + URL, stamp).commit());
@@ -235,8 +317,14 @@ public class SchedulePickerInstrumentedTest {
     private void assertDispatchers(int count) throws Exception {
         WorkManager manager = WorkManager.getInstance(context);
         manager.pruneWork().getResult().get(10, TimeUnit.SECONDS);
-        assertEquals(count, manager.getWorkInfosForUniqueWork(FilterSetUpdateService.WORK_NAME)
-                .get(10, TimeUnit.SECONDS).stream().filter(info -> !info.getState().isFinished()).count());
+        var active = manager.getWorkInfosForUniqueWork(FilterSetUpdateService.WORK_NAME)
+                .get(10, TimeUnit.SECONDS).stream().filter(info -> !info.getState().isFinished())
+                .collect(Collectors.toList());
+        assertEquals(count, active.size());
+        for (var work : active) {
+            assertTrue(work.getTags().contains(FilterSetUpdateWorker.class.getName()));
+            assertNotNull("The dispatcher must be periodic", work.getPeriodicityInfo());
+        }
     }
 
     private void chooseSavedWeekly(ActivityScenario<?> screen) {

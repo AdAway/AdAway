@@ -546,9 +546,9 @@ public class HomeNavigationSourcesContractTest {
         assertTrue("Enabling the global schedule must start at the next slot, not now.",
                 store.contains("editor.putLong(KEY_GLOBAL_LAST_RUN, System.currentTimeMillis())"));
         assertTrue("The worker must repair old zero-last-run globals without full source update.",
-                worker.contains("if (last <= 0L)") &&
-                        worker.contains("FilterSetStore.setGlobalLastRun(context, now)") &&
-                        worker.contains("} else if (FilterSetStore.isDueByWallClock"));
+                worker.contains("FilterSetStore.dueGlobal(context, now)") &&
+                        store.contains("if (schedule.lastRun() <= 0L)") &&
+                        store.contains("setGlobalLastRun(context, now);\n            return null;"));
     }
 
     @Test

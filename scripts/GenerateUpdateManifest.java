@@ -43,6 +43,17 @@ public final class GenerateUpdateManifest {
 
     private static void run(String[] args) throws Exception {
         Options options = Options.parse(args);
+        Path checksumPath = Path.of(options.out.toString() + ".sha256");
+        for (Path output : Arrays.asList(options.out, checksumPath)) {
+            if (Files.isSymbolicLink(output) || (Files.exists(output)
+                    && (!Files.isRegularFile(output) || Files.isSameFile(output, options.apk)))) {
+                fail("Output must be a regular file separate from the APK.");
+            }
+        }
+        if (Files.exists(options.out) && Files.exists(checksumPath)
+                && Files.isSameFile(options.out, checksumPath)) {
+            fail("Manifest and checksum must be separate files.");
+        }
         byte[] apkBytes = Files.readAllBytes(options.apk);
         if (apkBytes.length == 0) {
             fail("APK does not exist or is empty: " + options.apk);
@@ -72,7 +83,7 @@ public final class GenerateUpdateManifest {
         Files.writeString(options.out, envelope, StandardCharsets.UTF_8);
         String checksum = sha256Hex(Files.readAllBytes(options.out)) + "  " +
                 options.out.getFileName() + "\n";
-        Files.writeString(Path.of(options.out.toString() + ".sha256"), checksum,
+        Files.writeString(checksumPath, checksum,
                 StandardCharsets.UTF_8);
         System.out.println("Generated signed update manifest: " + options.out);
     }
@@ -257,6 +268,9 @@ public final class GenerateUpdateManifest {
             publicKeyBase64 = values.getOrDefault("public-key-base64", "");
             out = Path.of(required(values, "out"));
             channel = values.getOrDefault("channel", "stable");
+            if (!"stable".equals(channel) && !"beta".equals(channel)) {
+                fail("channel must be stable or beta.");
+            }
             store = values.getOrDefault("store", "adaway");
             changelog = values.getOrDefault("changelog", "See release notes for " + version + ".");
             validDays = parsePositiveInt(values.getOrDefault("valid-days", "14"), "valid-days");
@@ -267,11 +281,6 @@ public final class GenerateUpdateManifest {
 
         static Options parse(String[] args) throws IOException {
             Map<String, String> values = new HashMap<>();
-            values.put("private-key-base64",
-                    System.getenv().getOrDefault("UPDATE_MANIFEST_PRIVATE_KEY_BASE64", ""));
-            values.put("public-key-base64",
-                    System.getenv().getOrDefault("UPDATE_MANIFEST_PUBLIC_KEY_BASE64", ""));
-
             for (int i = 0; i < args.length; i++) {
                 String arg = args[i];
                 if ("-h".equals(arg) || "--help".equals(arg)) {
@@ -279,14 +288,25 @@ public final class GenerateUpdateManifest {
                     System.exit(0);
                 }
                 if (!arg.startsWith("--")) {
-                    fail("Unknown argument: " + arg);
+                    fail("Expected a named argument.");
                 }
                 String key = arg.substring(2);
-                if (i + 1 >= args.length) {
+                if (!Set.of("apk", "version", "version-code", "cert-sha256", "apk-url",
+                        "private-key-base64", "public-key-base64", "out", "channel", "store",
+                        "changelog", "valid-days").contains(key)) {
+                    fail("Unknown argument. Use --help for supported options.");
+                }
+                if (i + 1 >= args.length || args[i + 1].startsWith("--")) {
                     fail("Missing value for " + arg);
                 }
-                values.put(key, args[++i]);
+                if (values.put(key, args[++i]) != null) {
+                    fail("Duplicate argument: " + arg);
+                }
             }
+            values.putIfAbsent("private-key-base64",
+                    System.getenv().getOrDefault("UPDATE_MANIFEST_PRIVATE_KEY_BASE64", ""));
+            values.putIfAbsent("public-key-base64",
+                    System.getenv().getOrDefault("UPDATE_MANIFEST_PUBLIC_KEY_BASE64", ""));
             Options options = new Options(values);
             if (!Files.isRegularFile(options.apk)) {
                 fail("APK does not exist or is empty: " + options.apk);
@@ -318,7 +338,7 @@ public final class GenerateUpdateManifest {
         private static void usage() {
             System.err.println("Usage: generate-update-manifest --apk PATH --version VERSION " +
                     "--version-code CODE --cert-sha256 HEX --apk-url URL " +
-                    "--private-key-base64 BASE64 --out PATH");
+                    "--out PATH (set UPDATE_MANIFEST_PRIVATE_KEY_BASE64 in the environment)");
             System.err.println();
             System.err.println("Optional:");
             System.err.println("  --public-key-base64 BASE64  Verify the generated signature");

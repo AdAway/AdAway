@@ -20,6 +20,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.Fragment;
+import androidx.lifecycle.ViewModel;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -95,7 +97,7 @@ public class DiscoverFilterListsFragment extends Fragment {
     private final Map<Integer, String> resolvedUrlCache = new HashMap<>();
     private final Map<Integer, String> existingFilterListUrlsById = new HashMap<>();
     private final Set<String> existingUrls = new HashSet<>();
-    private final Set<Integer> selectedListIds = new HashSet<>();
+    private Set<Integer> selectedListIds;
     private HostsSourceDao hostsSourceDao;
 
     // Tag/language/compat filter state
@@ -135,12 +137,23 @@ public class DiscoverFilterListsFragment extends Fragment {
 
     private Snackbar activeSnackbar;
 
+    /** Bottom navigation replaces the Discover tab. Keep its checks only for this activity. */
+    public static final class TabSelection extends ViewModel {
+        private final Set<Integer> checkedIds = new HashSet<>();
+    }
+
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        selectedListIds = getParentFragment() instanceof DiscoverFragment
+                ? new ViewModelProvider(requireActivity()).get(TabSelection.class).checkedIds
+                : new HashSet<>();
         if (savedInstanceState == null) return;
         ArrayList<Integer> selectedIds = savedInstanceState.getIntegerArrayList(STATE_SELECTED_IDS);
-        if (selectedIds != null) selectedListIds.addAll(selectedIds);
+        if (selectedIds != null) {
+            selectedListIds.clear();
+            selectedListIds.addAll(selectedIds);
+        }
         selectedTagId = savedInstanceState.getInt(STATE_TAG_ID);
         selectedLanguageId = savedInstanceState.getInt(STATE_LANGUAGE_ID);
         mSearchQuery = savedInstanceState.getString(STATE_QUERY, "");
@@ -1317,9 +1330,7 @@ public class DiscoverFilterListsFragment extends Fragment {
         SharedPreferences prefs = requireContext().getApplicationContext()
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String outcomes = prefs.getString(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOMES, "");
-        boolean hasReview = prefs.getInt(
-                FilterListsSubscribeAllWorker.KEY_LAST_RUN_REVIEW_COUNT, 0) > 0
-                && outcomes != null && !outcomes.isEmpty();
+        boolean hasReview = hasLastRunReview(prefs, outcomes);
         boolean hasRetry = readLastRunNoUrlIds(prefs).length > 0;
         boolean hasUnsupported = readLastRunUnsupportedIds(prefs).length > 0;
         boolean showActions = allowed && (hasReview || hasRetry || hasUnsupported);
@@ -1332,12 +1343,17 @@ public class DiscoverFilterListsFragment extends Fragment {
                 hasUnsupported ? View.VISIBLE : View.GONE);
     }
 
+    private static boolean hasLastRunReview(SharedPreferences prefs, @Nullable String outcomes) {
+        return prefs.getInt(FilterListsSubscribeAllWorker.KEY_LAST_RUN_REVIEW_COUNT, 0) > 0
+                && outcomes != null && !outcomes.isEmpty();
+    }
+
     private void showLastRunReviewDialog() {
         if (binding == null) return;
         SharedPreferences prefs = requireContext().getApplicationContext()
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String outcomes = prefs.getString(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOMES, "");
-        if (outcomes == null || outcomes.isEmpty()) {
+        if (!hasLastRunReview(prefs, outcomes)) {
             showSnackbar(getString(R.string.filterlists_last_run_review_empty));
             refreshLastRunReviewAction(true);
             return;
@@ -1421,6 +1437,7 @@ public class DiscoverFilterListsFragment extends Fragment {
         List<FilterListsDirectoryApi.ListSummary> summaries = findSummariesByIds(unsupportedIds);
         if (summaries.isEmpty()) {
             showSnackbar(getString(R.string.filterlists_review_unsupported_not_loaded));
+            refreshLastRunReviewAction(true);
             return;
         }
 

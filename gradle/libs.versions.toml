@@ -1,7 +1,7 @@
 [versions]
 # Build
-appName = "13.5.8b"
-appCode = "130508" # Read x.yy.zz to match version name
+appName = "13.5.12b"
+appCode = "130512" # Read x.yy.zz to match version name
 gradle = "9.2.1"
 # Common
 guava = "33.6.0-android"

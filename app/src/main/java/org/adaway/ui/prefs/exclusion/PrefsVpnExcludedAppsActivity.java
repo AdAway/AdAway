@@ -19,9 +19,8 @@ import org.adaway.databinding.VpnExcludedAppActivityBinding;
 import org.adaway.helper.PreferenceHelper;
 import org.adaway.helper.ThemeHelper;
 
-import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * This activity is the activity to select excluded applications from VPN.
@@ -118,25 +117,26 @@ public class PrefsVpnExcludedAppsActivity extends AppCompatActivity implements E
 
     @Override
     public void excludeApplications(UserApp... applications) {
-        for (UserApp application : applications) {
-            application.excluded = true;
-        }
-        updatePreferences();
+        setExcluded(true, applications);
     }
 
     @Override
     public void includeApplications(UserApp... applications) {
-        for (UserApp application : applications) {
-            application.excluded = false;
-        }
-        updatePreferences();
+        setExcluded(false, applications);
     }
 
-    private void updatePreferences() {
-        Set<String> excludedApplicationPackageNames = Arrays.stream(this.userApplications)
-                .filter(userApp -> userApp.excluded)
-                .map(userApp -> userApp.packageName.toString())
-                .collect(Collectors.toSet());
-        PreferenceHelper.setVpnExcludedApps(this, excludedApplicationPackageNames);
+    private void setExcluded(boolean excluded, UserApp[] applications) {
+        // The picker cannot enumerate every saved package. Edit only the requested rows.
+        Set<String> packages = new HashSet<>(PreferenceHelper.getVpnExcludedApps(this));
+        for (UserApp application : applications) {
+            application.excluded = excluded;
+            String packageName = application.packageName.toString();
+            if (excluded) {
+                packages.add(packageName);
+            } else {
+                packages.remove(packageName);
+            }
+        }
+        PreferenceHelper.setVpnExcludedApps(this, packages);
     }
 }

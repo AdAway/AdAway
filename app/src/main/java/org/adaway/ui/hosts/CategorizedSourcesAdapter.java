@@ -10,6 +10,7 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.StringRes;
 import androidx.core.view.ViewCompat;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
@@ -20,6 +21,7 @@ import com.google.android.material.switchmaterial.SwitchMaterial;
 
 import org.adaway.R;
 import org.adaway.db.entity.HostsSource;
+import org.adaway.db.entity.SourceType;
 import org.adaway.model.source.FilterListCompatibility;
 import org.adaway.model.source.FilterListCatalog;
 import org.adaway.model.source.FilterListCategory;
@@ -388,8 +390,14 @@ public class CategorizedSourcesAdapter extends RecyclerView.Adapter<RecyclerView
 
         String error = item.getLastDownloadError();
         if (error != null && !error.trim().isEmpty()) {
-            holder.error.setText(context.getString(
-                    R.string.filter_source_download_error, truncateError(error)));
+            int message = downloadErrorResource(source.getType(), error);
+            if (message == R.string.source_edit_file_grant_denied) {
+                holder.error.setMaxLines(Integer.MAX_VALUE);
+                holder.error.setText(message);
+            } else {
+                holder.error.setMaxLines(holder.defaultErrorMaxLines);
+                holder.error.setText(context.getString(message, truncateError(error)));
+            }
             holder.error.setVisibility(View.VISIBLE);
         } else {
             holder.error.setVisibility(View.GONE);
@@ -497,6 +505,16 @@ public class CategorizedSourcesAdapter extends RecyclerView.Adapter<RecyclerView
         return error.length() > 160 ? error.substring(0, 157) + "..." : error;
     }
 
+    @StringRes
+    static int downloadErrorResource(SourceType type, String error) {
+        // Both import paths persist the framework message, not the exception type.
+        if (type == SourceType.FILE && error.startsWith("Permission Denial: opening provider ")
+                && error.endsWith(" requires that you obtain access using ACTION_OPEN_DOCUMENT or related APIs")) {
+            return R.string.source_edit_file_grant_denied;
+        }
+        return R.string.filter_source_download_error;
+    }
+
     private String getApproximateDelay(Context context, ZonedDateTime from) {
         Resources resources = context.getResources();
         ZonedDateTime now = ZonedDateTime.now();
@@ -597,6 +615,7 @@ public class CategorizedSourcesAdapter extends RecyclerView.Adapter<RecyclerView
         final TextView label;
         final TextView status;
         final TextView error;
+        final int defaultErrorMaxLines;
         final TextView hostCountBadge;
         final ImageView updateIndicator;
 
@@ -607,6 +626,7 @@ public class CategorizedSourcesAdapter extends RecyclerView.Adapter<RecyclerView
             label = itemView.findViewById(R.id.sourceLabel);
             status = itemView.findViewById(R.id.sourceStatus);
             error = itemView.findViewById(R.id.sourceDownloadError);
+            defaultErrorMaxLines = error.getMaxLines();
             hostCountBadge = itemView.findViewById(R.id.hostCountBadge);
             updateIndicator = itemView.findViewById(R.id.updateIndicator);
         }

@@ -29,6 +29,7 @@ public class SourceEditViewModel extends AndroidViewModel {
         PENDING(0),
         SUCCEEDED(0),
         DUPLICATE_URL(R.string.source_edit_duplicate_url),
+        DOCUMENT_ACCESS_DENIED(R.string.source_edit_file_grant_denied),
         UPDATE_IN_PROGRESS(R.string.error_update_in_progress_message),
         FAILED(R.string.source_edit_save_failed);
 
@@ -62,7 +63,7 @@ public class SourceEditViewModel extends AndroidViewModel {
     }
 
     @UiThread
-    void saveSource(int editedId, HostsSource values) {
+    void saveSource(int editedId, HostsSource values, boolean filePicked) {
         if (isMutationBlocked()) return;
         this.mStatus.setValue(Status.PENDING);
         AppExecutors.getInstance().diskIO().execute(() -> {
@@ -73,49 +74,59 @@ public class SourceEditViewModel extends AndroidViewModel {
             SourceModel sourceModel = ((AdAwayApplication) getApplication()).getSourceModel();
             try {
                 error = sourceModel.runSourceMutation(() -> {
-                    int result = this.mDatabase.runInTransaction(() -> {
-                        HostsSource duplicate = this.mHostsSourceDao.getByUrl(values.getUrl())
-                                .orElse(null);
-                        if (duplicate != null && duplicate.getId() != editedId) {
-                            return R.string.source_edit_duplicate_url;
-                        }
-                        if (editedId == -1) {
-                            this.mHostsSourceDao.insert(values);
-                            needsDownload[0] = true;
+                    int result;
+                    try (SourceDocumentAccess access = new SourceDocumentAccess(
+                            getApplication().getContentResolver(), values)) {
+                        result = this.mDatabase.runInTransaction(() -> {
+                            HostsSource duplicate = this.mHostsSourceDao.getByUrl(values.getUrl())
+                                    .orElse(null);
+                            if (duplicate != null && duplicate.getId() != editedId) {
+                                return R.string.source_edit_duplicate_url;
+                            }
+                            HostsSource current = editedId == -1 ? null
+                                    : this.mHostsSourceDao.getById(editedId).orElse(null);
+                            if (editedId != -1 && (current == null || editedId == HostsSource.USER_SOURCE_ID)) {
+                                return R.string.source_edit_save_failed;
+                            }
+                            boolean contentChanged = current == null || !current.getUrl().equals(values.getUrl())
+                                    || current.isAllowEnabled() != values.isAllowEnabled()
+                                    || current.isRedirectEnabled() != values.isRedirectEnabled();
+                            // Restored sources can lack a grant. A rename needs none; reselecting the file does.
+                            if ((contentChanged || filePicked) && !access.retainForSave()) {
+                                return R.string.source_edit_file_grant_denied;
+                            }
+                            if (current == null) {
+                                this.mHostsSourceDao.insert(values);
+                                needsDownload[0] = true;
+                                return 0;
+                            }
+                            if (!current.getUrl().equals(values.getUrl())) {
+                                previousUrl[0] = current.getUrl();
+                            }
+                            // Updating in place preserves selection, rules and HTTP validators
+                            // for label-only edits. Recreating the row cascaded away all imported rules.
+                            current.setLabel(values.getLabel());
+                            current.setUrl(values.getUrl());
+                            current.setAllowEnabled(values.isAllowEnabled());
+                            current.setRedirectEnabled(values.isRedirectEnabled());
+                            FilterListsSourceMetadata.copy(values, current);
+                            this.mHostsSourceDao.update(current);
+                            if (contentChanged) {
+                                this.mDatabase.hostsListItemDao().clearSourceHosts(editedId);
+                                this.mDatabase.getOpenHelper().getWritableDatabase().execSQL(
+                                        "DELETE FROM root_host_entries_stage WHERE source_id = ?",
+                                        new Object[]{editedId});
+                                this.mHostsSourceDao.clearProperties(editedId);
+                                this.mHostsSourceDao.updateSkippedCount(editedId, 0);
+                                this.mHostsSourceDao.clearDownloadError(editedId);
+                                this.mDatabase.hostEntryDao().invalidateRootExportMaterializedCache();
+                                runtimeChanged[0] = true;
+                                needsDownload[0] = current.isEnabled();
+                            }
                             return 0;
-                        }
-                        HostsSource current = this.mHostsSourceDao.getById(editedId).orElse(null);
-                        if (current == null || editedId == HostsSource.USER_SOURCE_ID) {
-                            return R.string.source_edit_save_failed;
-                        }
-                        boolean contentChanged = !current.getUrl().equals(values.getUrl())
-                                || current.isAllowEnabled() != values.isAllowEnabled()
-                                || current.isRedirectEnabled() != values.isRedirectEnabled();
-                        if (!current.getUrl().equals(values.getUrl())) {
-                            previousUrl[0] = current.getUrl();
-                        }
-                        // Updating in place preserves selection, rules and HTTP validators
-                        // for label-only edits. Recreating the row cascaded away all imported rules.
-                        current.setLabel(values.getLabel());
-                        current.setUrl(values.getUrl());
-                        current.setAllowEnabled(values.isAllowEnabled());
-                        current.setRedirectEnabled(values.isRedirectEnabled());
-                        FilterListsSourceMetadata.copy(values, current);
-                        this.mHostsSourceDao.update(current);
-                        if (contentChanged) {
-                            this.mDatabase.hostsListItemDao().clearSourceHosts(editedId);
-                            this.mDatabase.getOpenHelper().getWritableDatabase().execSQL(
-                                    "DELETE FROM root_host_entries_stage WHERE source_id = ?",
-                                    new Object[]{editedId});
-                            this.mHostsSourceDao.clearProperties(editedId);
-                            this.mHostsSourceDao.updateSkippedCount(editedId, 0);
-                            this.mHostsSourceDao.clearDownloadError(editedId);
-                            this.mDatabase.hostEntryDao().invalidateRootExportMaterializedCache();
-                            runtimeChanged[0] = true;
-                            needsDownload[0] = current.isEnabled();
-                        }
-                        return 0;
-                    });
+                        });
+                        if (result == 0) access.committed();
+                    }
                     if (result == 0 && runtimeChanged[0]) {
                         sourceModel.syncHostEntries();
                     }
@@ -185,6 +196,8 @@ public class SourceEditViewModel extends AndroidViewModel {
             result = Status.SUCCEEDED;
         } else if (error == R.string.source_edit_duplicate_url) {
             result = Status.DUPLICATE_URL;
+        } else if (error == R.string.source_edit_file_grant_denied) {
+            result = Status.DOCUMENT_ACCESS_DENIED;
         } else if (error == R.string.error_update_in_progress_message) {
             result = Status.UPDATE_IN_PROGRESS;
         } else {

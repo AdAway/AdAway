@@ -55,6 +55,7 @@ public class ListsActivity extends AppCompatActivity {
      * The back press callback.
      */
     private OnBackPressedCallback onBackPressedCallback;
+    private MenuItem searchItem;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -157,6 +158,13 @@ public class ListsActivity extends AppCompatActivity {
             String query = intent.getStringExtra(SearchManager.QUERY);
             this.listsViewModel.search(query);
             this.onBackPressedCallback.setEnabled(true);
+            // The tab now displays the query. An expanded toolbar would consume Back first.
+            if (this.searchItem != null && this.searchItem.isActionViewExpanded()) {
+                SearchView searchView = (SearchView) this.searchItem.getActionView();
+                searchView.clearFocus();
+                searchView.setQuery("", false);
+                this.searchItem.collapseActionView();
+            }
         }
     }
 
@@ -167,7 +175,8 @@ public class ListsActivity extends AppCompatActivity {
         // Get the SearchView and set the searchable configuration
         SearchManager searchManager = (SearchManager) getSystemService(SEARCH_SERVICE);
         if (searchManager != null) {
-            SearchView searchView = (SearchView) menu.findItem(R.id.menu_search).getActionView();
+            this.searchItem = menu.findItem(R.id.menu_search);
+            SearchView searchView = (SearchView) this.searchItem.getActionView();
             searchView.setSearchableInfo(searchManager.getSearchableInfo(getComponentName()));
             searchView.setIconifiedByDefault(false);
         }

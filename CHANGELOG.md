@@ -1,6 +1,35 @@
 # Changelog
 
-## [13.5.8b] - Unreleased
+## Unreleased
+
+Candidate scope and recorded validation: [13.5.12b release record](tasks/audit-2026-11-25/deep-signoff/ship12-release.md).
+
+- Preserve Discover's checked rows across tabs; see [batch selection](README.md#add-a-filter-list-from-filterlistscom).
+- Replace restored-file provider errors with [file access recovery guidance](README.md#backup--restore).
+- Clear stale offline check feedback after recovery; see [Source Update Feedback](README.md#source-update-feedback) for when the warning clears.
+- Defer lasting file access until Save; see [local filter setup](README.md#add-a-custom-filter-list).
+- Turning a URL schedule off and back on, or deleting and re-adding it,
+  no longer lets an earlier download consume its first scheduled run.
+- A download that finishes after you change a filter schedule no longer counts
+  as the first run of the new schedule. Renaming a set keeps its history;
+  deleting it while an update is running no longer brings it back.
+- Saved filter sets now ask for a fresh review when the set or the lists it
+  would change have changed since the preview. Switching between sets with the
+  same lists no longer re-registers their scheduled updates.
+- Bulk app exclusions preserve saved packages that the picker cannot display.
+  Subscription completion and retry alerts remain available after progress ends.
+- Back clears a submitted rule search before leaving Your Lists. Clearing DNS
+  history no longer tells users to start recording when it is already on.
+- Sources now shows the result of **Check updates**, including when the phone
+  is offline. The result survives rotation and can be dismissed without
+  dismissing a pending Apply.
+- Refreshing one list, applying a saved set, or reopening Sources during an
+  update no longer treats a checked list as proof that its rules were applied.
+- Apply feedback in Lists, DNS Log and Discover distinguishes a requested VPN
+  start from active protection. With no blocking method configured, AdAway
+  does not report a successful download as protection.
+
+## [13.5.8b] - 2026-11-27
 
 - Returning to Home no longer asks Android to prepare the AdAway VPN. A
   scheduled filter download updates the rules without turning an off VPN on.

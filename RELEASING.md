@@ -101,7 +101,9 @@ Release variant apk does not behave like debug variant.
 Same goes for real device versus emulator.
 
 > [!IMPORTANT]
-> Final tests should be done with release apk variant on real device.
+> Stable-release sign-off requires final tests with the release APK on a real
+> device. A [bounded beta](#beta-releases) must explicitly disclose deferred
+> physical-device verification.
 
 Once tested, releases are posted on XDA development thread using the following template:
 ```
@@ -202,7 +204,9 @@ This check proves CLI option compatibility by reaching a missing local evidence
 file; it does not verify a live attestation. The tagged workflow's
 post-attestation verification remains required.
 
-Before pushing a release tag locally, also run:
+Before pushing a release tag locally, also run the following with
+`UPDATE_MANIFEST_PRIVATE_KEY_BASE64` provided through the signing environment.
+Do not put the private key on the command line.
 
 ```powershell
 $Version = "<version>"
@@ -226,7 +230,6 @@ Get-FileHash $Sbom -Algorithm SHA256 |
   --version-code "<versionCode>" `
   --cert-sha256 "<release-certificate-sha256>" `
   --apk-url "https://github.com/stevesolun/AdAway/releases/download/v$Version/$(Split-Path $Apk -Leaf)" `
-  --private-key-base64 "$env:UPDATE_MANIFEST_PRIVATE_KEY_BASE64" `
   --public-key-base64 "$env:UPDATE_MANIFEST_PUBLIC_KEY_BASE64" `
   --out $Manifest `
   --channel $Channel `
@@ -397,6 +400,18 @@ do not combine it with `--signer-workflow`. It also requires the repository,
 expected source ref, source and signer commits, SLSA v1 predicate, and
 GitHub-hosted runners. The release tag target must remain unchanged throughout
 verification.
+
+Each checksum sidecar must contain exactly one nonblank record naming the
+artifact's basename, without a directory prefix. The manifest envelope, signed
+payload and SBOM must be complete JSON objects without duplicate keys or trailing
+content. The SBOM must declare `bomFormat: "CycloneDX"` and a `components` array;
+this is a structural check, not full CycloneDX schema validation. Unknown options,
+repeated value-taking options and missing option values are rejected.
+
+Choose a `--report` file separate from all six inputs. A directory or an alias of
+an input file is rejected. After parsing the options and accepting the report
+path, the verifier removes any previous report before checking the artifacts and
+writes a new report only on success.
 
 ```powershell
 $Version = "<version>"

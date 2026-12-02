@@ -16,6 +16,7 @@ import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Parcel;
 import android.os.SystemClock;
+import android.view.InputDevice;
 import android.view.View;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -28,12 +29,16 @@ import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
 import androidx.lifecycle.Lifecycle;
 import androidx.recyclerview.widget.RecyclerView;
+import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.work.WorkInfo;
+import androidx.work.WorkManager;
 
 import com.google.android.material.checkbox.MaterialCheckBox;
+import com.google.android.material.appbar.AppBarLayout;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.materialswitch.MaterialSwitch;
@@ -44,9 +49,13 @@ import org.adaway.db.AppDatabase;
 import org.adaway.db.dao.HostsSourceDao;
 import org.adaway.db.entity.HostsSource;
 import org.adaway.model.source.SourceModel;
+import org.adaway.model.source.FilterListsDirectoryApi;
+import org.adaway.model.source.SourceUpdateService;
 import org.adaway.testing.InstrumentedTestState;
 import org.adaway.testing.UiEvidence;
 import org.adaway.ui.home.HomeActivity;
+import org.adaway.ui.hosts.FilterListsSubscribeAllWorker;
+import org.adaway.ui.hosts.DiscoverBulkUpdateRecorder;
 import org.adaway.ui.hosts.FilterSetStore;
 import org.adaway.ui.source.SourceEditActivity;
 import org.adaway.util.AppExecutors;
@@ -58,6 +67,7 @@ import org.junit.runner.RunWith;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -111,6 +121,9 @@ public class DiscoverStateRegressionInstrumentedTest {
     private volatile String networkLanguages = LANGUAGES;
     private static final String DETAIL_URL = "https://example.invalid/german-hosts.txt";
     private volatile String detailResponse = "{\"viewUrls\":[{\"url\":\"" + DETAIL_URL + "\"}]}";
+    private final CountDownLatch detailEntered = new CountDownLatch(1);
+    private volatile CountDownLatch holdDetail;
+    private final List<String> requestedDetails = new CopyOnWriteArrayList<>();
 
     @Before
     public void setUp() throws Exception {
@@ -134,24 +147,24 @@ public class DiscoverStateRegressionInstrumentedTest {
         previousClient = (OkHttpClient) client.get(sourceModel);
         client.set(sourceModel, new OkHttpClient.Builder().addInterceptor(chain -> {
             String path = chain.request().url().encodedPath();
+            if (path.startsWith("/lists/")) requestedDetails.add(path);
             String body;
             switch (path) {
                 case "/lists":
                     refreshEntered.countDown();
-                    try {
-                        if (!releaseRefresh.await(30, TimeUnit.SECONDS)) {
-                            throw new IOException("Timed out holding directory refresh");
-                        }
-                    } catch (InterruptedException exception) {
-                        Thread.currentThread().interrupt();
-                        throw new IOException(exception);
-                    }
+                    awaitFixture(releaseRefresh, 30, path);
                     body = networkLists;
                     break;
                 case "/syntaxes": body = SYNTAXES; break;
                 case "/tags": body = TAGS; break;
                 case "/languages": body = networkLanguages; break;
+                case "/lists/102": body = "{\"name\":\"Regional English Browser\",\"viewUrls\":[]}"; break;
                 case "/lists/103":
+                    CountDownLatch gate = holdDetail;
+                    if (gate != null) {
+                        detailEntered.countDown();
+                        awaitFixture(gate, 60, path);
+                    }
                     body = detailResponse;
                     if (body == null) throw new IOException("Directory detail unavailable");
                     break;
@@ -161,6 +174,15 @@ public class DiscoverStateRegressionInstrumentedTest {
                     .code(200).message("OK")
                     .body(ResponseBody.create(body, MediaType.get("application/json"))).build();
         }).build());
+    }
+
+    private static void awaitFixture(CountDownLatch gate, int seconds, String path) throws IOException {
+        try {
+            if (!gate.await(seconds, TimeUnit.SECONDS)) throw new IOException("Timed out holding " + path);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException(e);
+        }
     }
 
     @After
@@ -185,6 +207,190 @@ public class DiscoverStateRegressionInstrumentedTest {
                 InstrumentedTestState.resetForPassiveRootUi(context,
                         "tear down Discover state replay");
             }
+        }
+    }
+
+    @Test
+    public void deletedAfterBindSubscribedRowCorrectsMembershipWithoutOpeningEditor() throws Exception {
+        seedSource(101, URL_A);
+        HostsSource original = sourceDao.getByUrl(URL_A).orElseThrow();
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        Instrumentation.ActivityMonitor editor = inst.addMonitor(SourceEditActivity.class.getName(),
+                new Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null), true);
+        CountDownLatch releaseDisk = new CountDownLatch(1);
+        try (ActivityScenario<HomeActivity> scenario = launchDirectory()) {
+            waitForCount(scenario, 4);
+            scrollToRow(scenario, 0);
+            waitForUi(scenario, "subscribed before deletion", a ->
+                    ((MaterialSwitch) row(a, 0).findViewById(R.id.filterlistsItemSwitch)).isChecked());
+            // Delay projection of Room's new snapshot, not the deletion itself.
+            holdDiskUntil(releaseDisk);
+            sourceDao.delete(original);
+            assertFalse(sourceDao.getByUrl(URL_A).isPresent());
+            scenario.onActivity(a -> {
+                View stale = row(a, 0);
+                assertEquals("Regional English Safe", ((TextView) stale.findViewById(
+                        R.id.filterlistsItemName)).getText().toString());
+                assertTrue(((MaterialSwitch) stale.findViewById(R.id.filterlistsItemSwitch)).isChecked());
+                assertTrue(stale.isShown() && stale.performClick());
+            });
+            releaseDisk.countDown();
+            waitForSnackbar(scenario, R.string.filterlists_not_subscribed);
+            waitForUi(scenario, "row and source actions reflect deletion", a ->
+                    !((MaterialSwitch) row(a, 0).findViewById(R.id.filterlistsItemSwitch)).isChecked()
+                            && !a.findViewById(R.id.filterlistsRemoveAllButton).isEnabled());
+            scenario.onActivity(a -> a.findViewById(R.id.filterlistsShowSubscribedSwitch).performClick());
+            waitForCount(scenario, 0);
+            assertEquals(0, editor.getHits());
+            assertTrue("A missing subscription is not a new-source lookup", requestedDetails.isEmpty());
+            assertTrue(sourceDao.getAll().isEmpty());
+            assertTrue(work(FilterListsSubscribeAllWorker.UNIQUE_WORK_NAME).isEmpty());
+            assertTrue(work(SourceUpdateService.WORK_NAME_NOW).isEmpty());
+        } finally {
+            releaseDisk.countDown();
+            inst.removeMonitor(editor);
+        }
+    }
+
+    @Test
+    public void confirmedRemovalWinsWhileBulkResolvesSameSubscribedRow() throws Exception {
+        seedSource(103, DETAIL_URL);
+        int sourceId = sourceDao.getByUrl(DETAIL_URL).orElseThrow().getId();
+        // The recorder snapshots existing URLs before it asks for the selected ID's details.
+        // No persisted URL for 103: the worker must reach the controlled detail request.
+        assertFalse(cache.contains("listUrl_103"));
+        networkLists = LISTS;
+        releaseRefresh.countDown();
+        holdDetail = new CountDownLatch(1);
+        String bulk = FilterListsSubscribeAllWorker.UNIQUE_WORK_NAME;
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        Instrumentation.ActivityMonitor editor = inst.addMonitor(SourceEditActivity.class.getName(), null, false);
+        try (ActivityScenario<HomeActivity> scenario = launchDirectory()) {
+            waitForCount(scenario, 4);
+            scenario.onActivity(a -> ((EditText) a.findViewById(R.id.filterlistsSearchEditText))
+                    .setText("Regional German Safe"));
+            waitForCount(scenario, 1);
+            scrollToRow(scenario, 0);
+            waitForUi(scenario, "persisted German subscription bound", a ->
+                    ((MaterialSwitch) row(a, 0).findViewById(R.id.filterlistsItemSwitch)).isChecked());
+            scenario.onActivity(a -> {
+                MaterialCheckBox select = row(a, 0).findViewById(R.id.filterlistsItemSelectionCheckBox);
+                assertTrue(select.isShown() && select.isEnabled());
+                select.performClick();
+                assertTrue(select.isChecked());
+                View subscribe = a.findViewById(R.id.filterlistsSubscribeVisibleButton);
+                assertTrue(subscribe.isShown() && subscribe.isEnabled() && subscribe.performClick());
+            });
+            clickDialogAction(context.getString(R.string.filterlists_confirm_subscribe_all_action));
+            assertTrue("Worker never requested list 103", detailEntered.await(TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            List<WorkInfo> started = work(bulk);
+            assertEquals(1, started.size());
+            assertEquals(WorkInfo.State.RUNNING, started.get(0).getState());
+            waitForUi(scenario, "bulk active", a -> a.findViewById(R.id.filterlistsCancelBulkButton).isShown());
+            scenario.onActivity(a -> assertTrue(row(a, 0).performClick()));
+            SourceEditActivity opened = (SourceEditActivity) editor.waitForActivityWithTimeout(TIMEOUT_MS);
+            assertNotNull("Subscribed row did not open its editor during bulk", opened);
+            try {
+                assertEquals(sourceId, opened.getIntent().getIntExtra(SourceEditActivity.SOURCE_ID, -1));
+                waitFor("editor loaded original source", () -> {
+                    AtomicBoolean loaded = new AtomicBoolean();
+                    inst.runOnMainSync(() -> loaded.set(DETAIL_URL.contentEquals(
+                            ((EditText) opened.findViewById(R.id.location_edit_text)).getText())));
+                    return loaded.get();
+                });
+                inst.runOnMainSync(() -> opened.getOnBackPressedDispatcher().onBackPressed());
+                waitForUi(scenario, "back at running directory", a -> a.hasWindowFocus()
+                        && a.findViewById(R.id.filterlistsCancelBulkButton).isShown());
+            } finally {
+                inst.runOnMainSync(opened::finish);
+            }
+            assertEquals(sourceId, sourceDao.getByUrl(DETAIL_URL).orElseThrow().getId());
+            scenario.onActivity(a -> {
+                MaterialSwitch toggle = row(a, 0).findViewById(R.id.filterlistsItemSwitch);
+                assertTrue(toggle.isShown() && toggle.isEnabled() && toggle.isChecked());
+                toggle.performClick();
+            });
+            clickDialogAction(context.getString(R.string.filterlists_confirm_unsubscribe_action));
+            waitFor("confirmed removal written during bulk", () -> !sourceDao.getById(sourceId).isPresent());
+            assertEquals(WorkInfo.State.RUNNING, work(bulk).get(0).getState());
+            assertTrue(work(SourceUpdateService.WORK_NAME_NOW).isEmpty());
+            holdDetail.countDown();
+            waitFor("original worker completed", () -> {
+                List<WorkInfo> finished = work(bulk);
+                return finished.size() == 1 && finished.get(0).getId().equals(started.get(0).getId())
+                        && finished.get(0).getState() == WorkInfo.State.SUCCEEDED;
+            });
+            // Distinguish a resolved, already-known URL from a skipped/failed detail request.
+            assertEquals(DETAIL_URL, cache.getString("listUrl_103", null));
+            assertEquals(Collections.singletonList("/lists/103"), requestedDetails);
+            waitForUi(scenario, "worker finished with row still unsubscribed", a ->
+                    !a.findViewById(R.id.filterlistsCancelBulkButton).isShown()
+                            && !((MaterialSwitch) row(a, 0).findViewById(R.id.filterlistsItemSwitch)).isChecked());
+            assertEquals(1, editor.getHits());
+            assertTrue(sourceDao.getAll().isEmpty());
+            assertTrue("Neither the removal nor the bulk run added a source to update",
+                    work(SourceUpdateService.WORK_NAME_NOW).isEmpty());
+        } finally {
+            holdDetail.countDown();
+            inst.removeMonitor(editor);
+            WorkManager.getInstance(context).cancelUniqueWork(bulk).getResult()
+                    .get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    @Test
+    public void replacedUnsupportedHistoryRefreshesActionsWhileDirectoryLoads() throws Exception {
+        assertTrue(cache.edit().remove("listsJson").putLong("cachedAt", 0)
+                .putString(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOMES,
+                        "SKIPPED_NO_URL\t101\tMissing\t\nSKIPPED_UNSUPPORTED\t202\tOld browser list\t")
+                .putInt(FilterListsSubscribeAllWorker.KEY_LAST_RUN_REVIEW_COUNT, 2)
+                .putInt(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOME_COUNT, 2).commit());
+        try (ActivityScenario<HomeActivity> scenario = launchDirectory()) {
+            assertTrue(refreshEntered.await(TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            waitForCount(scenario, 0);
+            waitForUi(scenario, "previous recovery actions visible before directory arrives", a ->
+                    a.hasWindowFocus() && a.findViewById(R.id.filterlistsReviewUnsupportedButton).isShown()
+                            && a.findViewById(R.id.filterlistsRetryLastRunButton).isShown());
+            scenario.onActivity(a -> {
+                cache.edit().putString(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOMES,
+                                "SKIPPED_UNSUPPORTED\t102\tRegional English Browser\t")
+                        .putStringSet(FilterListsSubscribeAllWorker.KEY_LAST_RUN_NO_URL_IDS, Collections.emptySet())
+                        .putStringSet(FilterListsSubscribeAllWorker.KEY_LAST_RUN_UNSUPPORTED_IDS, Collections.singleton("102"))
+                        .putInt(FilterListsSubscribeAllWorker.KEY_LAST_RUN_REVIEW_COUNT, 1)
+                        .putInt(FilterListsSubscribeAllWorker.KEY_LAST_RUN_OUTCOME_COUNT, 1).apply();
+                View unsupported = a.findViewById(R.id.filterlistsReviewUnsupportedButton);
+                assertTrue(unsupported.isShown() && unsupported.isEnabled() && unsupported.performClick());
+                assertFalse("Retry belonged to the previous run",
+                        a.findViewById(R.id.filterlistsRetryLastRunButton).isShown());
+                assertTrue(unsupported.isShown());
+                assertTrue(a.findViewById(R.id.filterlistsReviewLastRunButton).isShown());
+            });
+            waitForSnackbar(scenario, R.string.filterlists_review_unsupported_not_loaded);
+            assertTrue(requestedDetails.isEmpty());
+            scenario.onActivity(a -> assertTrue("No modal until the directory is loaded", a.hasWindowFocus()));
+
+            releaseRefresh.countDown();
+            waitForCount(scenario, 4);
+            scenario.onActivity(a -> assertTrue(a.findViewById(R.id.filterlistsReviewUnsupportedButton)
+                    .performClick()));
+            clickDialogAction(context.getString(R.string.button_close));
+            waitForUi(scenario, "directory after review", a -> a.hasWindowFocus()
+                    && a.findViewById(R.id.filterlistsRecyclerView).isShown());
+            assertEquals(Collections.singletonList("/lists/102"), requestedDetails);
+            assertTrue(sourceDao.getAll().isEmpty());
+            assertTrue(work(FilterListsSubscribeAllWorker.UNIQUE_WORK_NAME).isEmpty());
+            assertTrue(work(SourceUpdateService.WORK_NAME_NOW).isEmpty());
+        } finally {
+            releaseRefresh.countDown();
+        }
+    }
+
+    private List<WorkInfo> work(String name) {
+        try {
+            return WorkManager.getInstance(context).getWorkInfosForUniqueWork(name)
+                    .get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            throw new AssertionError("Could not read " + name, e);
         }
     }
 
@@ -333,6 +539,192 @@ public class DiscoverStateRegressionInstrumentedTest {
         networkLanguages = "[{\"id\":3,\"name\":\"German\"},"
                 + "{\"id\":2,\"name\":\"English\"}]";
         assertRefreshRetainsLanguage();
+    }
+
+    @Test
+    public void idleTabReturnKeepsOnlyUnprunedChecksUntilActivityFinishes() {
+        networkLists = LISTS;
+        releaseRefresh.countDown();
+        try (ActivityScenario<HomeActivity> scenario = ActivityScenario.launch(HomeActivity.class)) {
+            enterDiscoverTab(scenario);
+            selectEnglishAndGermanHosts(scenario);
+            scenario.onActivity(a -> ((EditText) a.findViewById(R.id.filterlistsSearchEditText))
+                    .setText("German"));
+            waitForCount(scenario, 1);
+            scenario.onActivity(a -> ((EditText) a.findViewById(R.id.filterlistsSearchEditText))
+                    .setText(""));
+            waitForCount(scenario, 4);
+            assertChecked(scenario, 0, false);
+            assertChecked(scenario, 2, true);
+            leaveDiscoverTab(scenario);
+            enterDiscoverTab(scenario);
+            assertChecked(scenario, 0, false);
+            assertChecked(scenario, 2, true);
+            assertTrue(work(FilterListsSubscribeAllWorker.UNIQUE_WORK_NAME).isEmpty());
+            captureSelection(scenario, 2, "discover-idle-tab-return-pruned-selection");
+        }
+        try (ActivityScenario<HomeActivity> fresh = ActivityScenario.launch(HomeActivity.class)) {
+            enterDiscoverTab(fresh);
+            assertChecked(fresh, 2, false);
+            captureSelection(fresh, 2, "discover-new-activity-independent-selection");
+        }
+    }
+
+    @Test
+    public void activeDetailTabReturnKeepsChecksAndOriginalBulkMembership() throws Exception {
+        seedSource(101, URL_A);
+        int originalSource = sourceDao.getByUrl(URL_A).orElseThrow().getId();
+        networkLists = LISTS;
+        releaseRefresh.countDown();
+        holdDetail = new CountDownLatch(1);
+        String bulk = FilterListsSubscribeAllWorker.UNIQUE_WORK_NAME;
+        DiscoverBulkUpdateRecorder updates = new DiscoverBulkUpdateRecorder(sourceDao, cache,
+                new FilterListsDirectoryApi(sourceModel.getHttpClientForUi()));
+        try (ActivityScenario<HomeActivity> scenario = ActivityScenario.launch(HomeActivity.class)) {
+            enterDiscoverTab(scenario);
+            selectEnglishAndGermanHosts(scenario);
+            scenario.onActivity(a -> assertTrue(a.findViewById(R.id.filterlistsSubscribeVisibleButton)
+                    .performClick()));
+            clickDialogAction(context.getString(R.string.filterlists_confirm_subscribe_all_action));
+            assertTrue("No active detail retrieval", detailEntered.await(TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            List<WorkInfo> started = work(bulk);
+            assertEquals(1, started.size());
+            WorkInfo job = started.get(0);
+            assertEquals(WorkInfo.State.RUNNING, job.getState());
+            tapDisabledPrivacyCheckbox(scenario);
+            assertChecked(scenario, 3, false);
+            assertChecked(scenario, 0, true);
+            assertChecked(scenario, 2, true);
+            leaveDiscoverTab(scenario);
+            enterDiscoverTab(scenario);
+            waitForUi(scenario, "running job visible again", a ->
+                    a.findViewById(R.id.filterlistsCancelBulkButton).isShown());
+            List<WorkInfo> returned = work(bulk);
+            assertEquals(1, returned.size());
+            assertEquals(job.getId(), returned.get(0).getId());
+            assertEquals(WorkInfo.State.RUNNING, returned.get(0).getState());
+            List<Boolean> returnedChecks = Arrays.asList(isRowChecked(scenario, 0),
+                    isRowChecked(scenario, 1), isRowChecked(scenario, 2), isRowChecked(scenario, 3));
+            captureSelection(scenario, 0, "discover-active-tab-return-english-selection");
+            captureSelection(scenario, 2, "discover-active-tab-return-german-selection");
+
+            holdDetail.countDown();
+            waitFor("original job succeeded", () -> {
+                List<WorkInfo> finished = work(bulk);
+                return finished.size() == 1 && finished.get(0).getId().equals(job.getId())
+                        && finished.get(0).getState() == WorkInfo.State.SUCCEEDED;
+            });
+            assertEquals(Collections.singletonList("/lists/103"), requestedDetails);
+            assertEquals(2, sourceDao.getAll().size());
+            assertEquals(originalSource, sourceDao.getByUrl(URL_A).orElseThrow().getId());
+            assertEquals(Integer.valueOf(103), sourceDao.getByUrl(DETAIL_URL).orElseThrow().getFilterListId());
+            assertEquals("Expected one downstream update request", 1, updates.updateCount());
+            assertTrue("No real download work in the directory fixture",
+                    work(SourceUpdateService.WORK_NAME_NOW).isEmpty());
+            assertEquals("Checks on return while the detail request was held",
+                    Arrays.asList(true, false, true, false), returnedChecks);
+        } finally {
+            holdDetail.countDown();
+            try {
+                WorkManager.getInstance(context).cancelUniqueWork(bulk).getResult()
+                        .get(TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } finally {
+                updates.close();
+            }
+        }
+    }
+
+    private void captureSelection(ActivityScenario<HomeActivity> scenario, int position, String name) {
+        if (InstrumentationRegistry.getArguments().getString("evidenceDir") == null) return;
+        scenario.onActivity(a -> {
+            ((AppBarLayout) a.findViewById(R.id.filterlistsAppBar)).setExpanded(false, false);
+            RecyclerView list = a.findViewById(R.id.filterlistsRecyclerView);
+            ((LinearLayoutManager) list.getLayoutManager()).scrollToPositionWithOffset(position, 0);
+        });
+        waitForUi(scenario, "visible selection for evidence", a -> {
+            RecyclerView list = a.findViewById(R.id.filterlistsRecyclerView);
+            RecyclerView.ViewHolder holder = list.findViewHolderForAdapterPosition(position);
+            return holder != null && !list.isLayoutRequested()
+                    && visibleScreenRect(holder.itemView.findViewById(
+                    R.id.filterlistsItemSelectionCheckBox), new Rect());
+        });
+        UiEvidence.capture(context, name);
+    }
+
+    private static void tapDisabledPrivacyCheckbox(ActivityScenario<HomeActivity> scenario) {
+        // A bound holder can be underneath the expanded Discover header at phone density.
+        scenario.onActivity(a -> {
+            ((AppBarLayout) a.findViewById(R.id.filterlistsAppBar)).setExpanded(false, false);
+            RecyclerView list = a.findViewById(R.id.filterlistsRecyclerView);
+            ((LinearLayoutManager) list.getLayoutManager()).scrollToPositionWithOffset(3, 0);
+        });
+        Rect target = new Rect();
+        waitForUi(scenario, "visible disabled Privacy checkbox", a -> {
+            RecyclerView list = a.findViewById(R.id.filterlistsRecyclerView);
+            RecyclerView.ViewHolder holder = list.findViewHolderForAdapterPosition(3);
+            if (holder == null || list.isLayoutRequested() || list.isAnimating()) return false;
+            View item = holder.itemView;
+            MaterialCheckBox box = item.findViewById(R.id.filterlistsItemSelectionCheckBox);
+            View snackbar = a.findViewById(com.google.android.material.R.id.snackbar_text);
+            return "Privacy English Safe".contentEquals(((TextView) item.findViewById(
+                    R.id.filterlistsItemName)).getText()) && !box.isChecked() && !box.isEnabled()
+                    && (snackbar == null || !snackbar.isShown()) && visibleScreenRect(box, target);
+        });
+        AtomicBoolean hit = new AtomicBoolean();
+        RecyclerView.OnItemTouchListener observer = new RecyclerView.SimpleOnItemTouchListener() {
+            @Override public boolean onInterceptTouchEvent(RecyclerView list, MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    View child = list.findChildViewUnder(event.getX(), event.getY());
+                    if (child != null && list.getChildAdapterPosition(child) == 3) {
+                        MaterialCheckBox box = child.findViewById(R.id.filterlistsItemSelectionCheckBox);
+                        int[] xy = new int[2];
+                        box.getLocationOnScreen(xy);
+                        Rect bounds = new Rect(xy[0], xy[1], xy[0] + box.getWidth(), xy[1] + box.getHeight());
+                        hit.set(!box.isEnabled() && bounds.contains((int) event.getRawX(), (int) event.getRawY())
+                                && (int) event.getRawX() == target.centerX()
+                                && (int) event.getRawY() == target.centerY());
+                        System.out.println("Privacy checkbox DOWN screen=" + event.getRawX() + ","
+                                + event.getRawY() + " bounds=" + bounds + " matched=" + hit.get());
+                    }
+                }
+                return false;
+            }
+        };
+        scenario.onActivity(a -> ((RecyclerView) a.findViewById(R.id.filterlistsRecyclerView))
+                .addOnItemTouchListener(observer));
+        try {
+            tapCenter(target);
+            assertTrue("Injected DOWN must reach the intended disabled checkbox in the list", hit.get());
+        } finally {
+            scenario.onActivity(a -> ((RecyclerView) a.findViewById(R.id.filterlistsRecyclerView))
+                    .removeOnItemTouchListener(observer));
+        }
+    }
+
+    private static void enterDiscoverTab(ActivityScenario<HomeActivity> scenario) {
+        scenario.onActivity(a -> a.findViewById(R.id.nav_discover).performClick());
+        waitForCount(scenario, 4);
+    }
+
+    private static void leaveDiscoverTab(ActivityScenario<HomeActivity> scenario) {
+        scenario.onActivity(a -> a.findViewById(R.id.nav_home).performClick());
+        waitForUi(scenario, "Home replaced Discover", a -> a.findViewById(R.id.protectionSwitch) != null
+                && a.findViewById(R.id.filterlistsRecyclerView) == null);
+    }
+
+    private static void selectEnglishAndGermanHosts(ActivityScenario<HomeActivity> scenario) {
+        for (int index : new int[]{0, 2}) {
+            scrollToRow(scenario, index);
+            scenario.onActivity(a -> {
+                View item = row(a, index);
+                String label = index == 0 ? "Regional English Safe" : "Regional German Safe";
+                assertEquals(label, ((TextView) item.findViewById(R.id.filterlistsItemName)).getText().toString());
+                MaterialCheckBox box = item.findViewById(R.id.filterlistsItemSelectionCheckBox);
+                assertTrue(box.isEnabled());
+                box.performClick();
+                assertTrue(box.isChecked());
+            });
+        }
     }
 
     @Test
@@ -574,9 +966,9 @@ public class DiscoverStateRegressionInstrumentedTest {
                     assertEquals(expected.getLanguage(), config.getLocales().get(0).getLanguage());
                     assertEquals(android.text.TextUtils.getLayoutDirectionFromLocale(expected),
                             item.getLayoutDirection());
-                    assertEquals(Float.parseFloat(InstrumentationRegistry.getArguments()
-                            .getString("uxFontScale")), config.fontScale, 0.02f);
                 }
+                String scale = InstrumentationRegistry.getArguments().getString("uxFontScale");
+                if (scale != null) assertEquals(Float.parseFloat(scale), config.fontScale, 0.02f);
                 assertRowTextClearsControls(item, false);
                 assertTrue(visibleScreenRect(item.findViewById(R.id.filterlistsItemSwitch), target));
             });
@@ -643,6 +1035,7 @@ public class DiscoverStateRegressionInstrumentedTest {
             MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(),
                     action, target.centerX(), target.centerY(), 0);
             try {
+                event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
                 assertTrue(InstrumentationRegistry.getInstrumentation().getUiAutomation()
                         .injectInputEvent(event, true));
             } finally {
@@ -718,10 +1111,16 @@ public class DiscoverStateRegressionInstrumentedTest {
 
     private static void assertChecked(ActivityScenario<HomeActivity> scenario,
             int position, boolean expected) {
+        assertEquals("Selection at row " + position, expected, isRowChecked(scenario, position));
+    }
+
+    private static boolean isRowChecked(ActivityScenario<HomeActivity> scenario, int position) {
         scrollToRow(scenario, position);
-        scenario.onActivity(activity -> assertEquals(expected, ((MaterialCheckBox)
+        AtomicBoolean checked = new AtomicBoolean();
+        scenario.onActivity(activity -> checked.set(((MaterialCheckBox)
                 row(activity, position).findViewById(
                         R.id.filterlistsItemSelectionCheckBox)).isChecked()));
+        return checked.get();
     }
 
     private static void scrollToRow(ActivityScenario<HomeActivity> scenario, int position) {

@@ -165,10 +165,12 @@ jobs:
         run: |
           mkdir -p "$HOME/.gradle"
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
-            echo "signingStoreLocation=$HOME/.keystore/release.jks" >> "$HOME/.gradle/gradle.properties"
-            echo "signingStorePassword=${SIGNING_STORE_PASSWORD}" >> "$HOME/.gradle/gradle.properties"
-            echo "signingKeyAlias=${SIGNING_KEY_ALIAS}" >> "$HOME/.gradle/gradle.properties"
-            echo "signingKeyPassword=${SIGNING_KEY_PASSWORD}" >> "$HOME/.gradle/gradle.properties"
+            {
+              echo "signingStoreLocation=$HOME/.keystore/release.jks"
+              echo "signingStorePassword=${SIGNING_STORE_PASSWORD}"
+              echo "signingKeyAlias=${SIGNING_KEY_ALIAS}"
+              echo "signingKeyPassword=${SIGNING_KEY_PASSWORD}"
+            } >> "$HOME/.gradle/gradle.properties"
           fi
           if [ -n "${UPDATE_MANIFEST_PUBLIC_KEY_BASE64}" ]; then
             echo "updateManifestPublicKeyBase64=${UPDATE_MANIFEST_PUBLIC_KEY_BASE64}" >> "$HOME/.gradle/gradle.properties"
@@ -292,7 +294,6 @@ jobs:
             --version-code "${{ steps.apk_identity.outputs.version_code }}" \
             --cert-sha256 "${{ steps.apk_identity.outputs.cert_sha256 }}" \
             --apk-url "$APK_URL" \
-            --private-key-base64 "$UPDATE_MANIFEST_PRIVATE_KEY_BASE64" \
             --public-key-base64 "$UPDATE_MANIFEST_PUBLIC_KEY_BASE64" \
             --out "$MANIFEST" \
             --channel "${{ steps.release_tag.outputs.channel }}" \

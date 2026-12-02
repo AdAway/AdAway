@@ -2,8 +2,9 @@
 
 - [x] Revalidate clean worktree, merged baseline, previous completed review run,
   and current open PRs; start `codex/full-codebase-audit` from `origin/master`.
-- [ ] Inventory every repository file with hash-bound review status; preserve
-  pending/stale coverage rather than infer review from passing tests.
+- [x] Inventory every repository file with hash-bound review status in the
+  [generated ledger](audit-2026-11-25/files.csv); follow the
+  [evidence rules](audit-2026-11-25/README.md#evidence-rules) after edits.
 - [ ] Review every file, log confirmed bugs in
   `tasks/audit-2026-11-25/bugs.csv`, and fix them with regression proof.
 - [ ] Enumerate and exercise every UI control and workflow, including cancellation,
@@ -14,12 +15,80 @@
 
 Current evidence and lane ownership: `tasks/audit-2026-11-25/README.md`.
 
+### Frozen non-root release candidate: 13.5.12b
+
+- [x] Preserve filter checkmarks within the current Discover tab activity;
+  keep already-filtered-out rows out of the selection. Check the original
+  bulk job and membership, not just the enabled action.
+- [x] Replace the reproduced restored-document access diagnostic with a
+  translated recovery action. Verify the actual signed APK: pick the file
+  again, update the same selected source, and recover its one host.
+- [x] Verify the 130512 APK signer, signed beta metadata, checksums, SBOM and
+  artifact boundary. [Release identity and test scope](audit-2026-11-25/deep-signoff/ship12-release.md).
+- [x] Complete local beta acceptance on frozen 12b: signed upgrade and VPN
+  retry, checked-row scope and document regrant; 773 passed, 25 skipped,
+  zero failed on each final Android 11/14 debug suite. The prior failed
+  harness runs and their corrections are recorded separately.
+- [ ] Protected publication: checks on the final cumulative branch, reviewed
+  merge, signed tag and verification of the actual public download. Local
+  verification is not hosted provenance. Do not merge the ancestor PR as a
+  separate prerequisite.
+
+### Local 13.5.11b: finite non-root beta exit
+
+- [x] Record the signed 10b document process-death, offline URL retry and
+  fresh-profile manual backup results in the [11b status and QA map](audit-2026-11-25/deep-signoff/ship11-map.md).
+  10b had B10-UX-001 (#32): the retry succeeded but the old offline banner
+  remained. The focused fix is verified; this is not an 11b APK test.
+- [x] Reconcile the two 10b default suites: 225/260 controls had a linked
+  passing check on both, not 225 complete workflows. The map identifies
+  all 35 others and separates prior manual/opt-in evidence from default passes.
+- [x] Verify local signed 13.5.11b (130511), same pinned signer, signed beta
+  metadata, checksums, SBOM and artifact boundary. The map links both reports
+  and records the exact APK hash; there is no hosted provenance.
+- [x] Sign off the #32 fix on 11b: 771 passed, 25 skipped on each of Android
+  11/14. On the signed APK, offline rules survived, retry cleared the warning
+  and the VPN blocked the listed host while Chrome rendered the control.
+  Keep 11b as the comparison build, not the tag for the follow-up UI fixes.
+- [ ] Continue the deep audit on the map's ranked follow-ups, not by replaying
+  signed 10b evidence. Physical/OEM testing is deferred; root operation is
+  excluded. Neither the entire audit nor stable readiness is a local beta gate.
+
 Historical 13.5.5b candidate results and limits: [November validation](audit-2026-11-25/validation.md#candidate-1355b).
 Protected merge and beta delivery: [publication follow-up](audit-2026-11-25/validation.md#publication-follow-up).
-Verified publication: [13.5.7b](https://github.com/stevesolun/AdAway/releases/tag/v13.5.7b).
+Verified publication: [13.5.8b](https://github.com/stevesolun/AdAway/releases/tag/v13.5.8b).
+Later non-root fixes and cross-app DNS results are in the
+[November 28 emulator checkpoint](audit-2026-11-25/deep-signoff/post31-journeys.md).
+They are not in that public APK.
+The [13.5.9b local candidate report](audit-2026-11-25/deep-signoff/candidate-13.5.9b.md)
+tracks the signed successor and the schedule regressions separately from public delivery.
+The [local 13.5.10b follow-up](audit-2026-11-25/deep-signoff/post9b-ownership.md)
+closes the two 9b follow-ups and a restored-file rename regression. See the
+[general filter and browsing check](audit-2026-11-25/deep-signoff/general-url-browser-9b.md)
+for the signed APK upgrade, list retention and actual DNS answers.
 For later builds, see [GitHub Releases](https://github.com/stevesolun/AdAway/releases).
 Post-release file and interaction checks: [post-beta review](audit-2026-11-25/validation.md#post-beta-review).
 Finding and fix status: [bug register](audit-2026-11-25/bugs.csv).
+
+### After the 13.5.8b release
+
+- [x] Reproduce the missing Sources check result while offline. Verify error,
+  retry, rotation, duplicate taps and the unchanged-list path. Also exercise
+  real Android airplane mode. [Tested journeys](audit-2026-11-25/deep-signoff/post8b-freshness.md).
+- [x] Check that the revised release verifier still accepts the published 8b
+  APK, signed manifest, checksums and software bill of materials. This was a
+  local compatibility check; the original public provenance remains separate.
+- [x] Validate the source receipt, pending selection, VPN feedback and cache
+  batch locally; see the [recorded integration results and revision limits](audit-2026-11-25/deep-signoff/post8b-freshness.md#post-release-integration).
+  The public 8b tag does not contain these later changes. Protected delivery
+  is separate.
+- [ ] Continue the [control-by-control handoff](audit-2026-11-25/deep-signoff/post8b-unmapped-controls.csv)
+  against the [later journey results](audit-2026-11-25/deep-signoff/post31-journeys.md):
+  prioritize conflicts during active retrieval, interrupted profile writes
+  and actual timed delivery. Do not requeue tested previews or notification
+  paths solely because the default suites lack a passing link.
+  Physical-phone testing is deferred; a retailer challenge is not a DNS verdict.
+
 The bounded beta release does not complete this ongoing audit.
 
 - [x] Merge the protected non-root audit baseline (#19; six required checks)
@@ -109,7 +178,7 @@ The bounded beta release does not complete this ongoing audit.
   manifest and install the exact published APK over 13.5.6b through the app.
   [Public upgrade and verification](audit-2026-11-25/deep-signoff/public-13.5.7b.md).
 
-### Next Android beta: 13.5.8b
+### Published Android beta: 13.5.8b
 
 - [ ] Address passive VPN ownership and post-update guidance without overriding
   an intentional off setting or another VPN. See [issue #25](https://github.com/stevesolun/AdAway/issues/25).
@@ -124,12 +193,20 @@ The bounded beta release does not complete this ongoing audit.
   tunnel is established; a mid-import off/on edit cannot acknowledge missing
   rules (POST-VPN-002/004, 48 focused Android checks). See
   [refresh feedback](audit-2026-11-25/deep-signoff/nonroot-13.5.8b.md#refresh-feedback-follow-up).
-- [ ] Complete protected delivery using the [release procedure](../RELEASING.md).
+- [x] Publish 13.5.8b (130508) from [PR #30](https://github.com/stevesolun/AdAway/pull/30),
+  merge `4d97be128`. The [independent verifier](https://github.com/stevesolun/AdAway/actions/runs/46079576784)
+  verified the signed manifest and six attested assets. Public APK SHA-256:
+  `41ef4318bc5b77d87ea95005c4effaef46c4c7feceef58149c58d7ded6240fec`.
+  On a non-root Android 14 emulator, opening this APK in Android's file picker
+  and confirming Update replaced public 13.5.7b in place. Home showed off;
+  one tap restored protection. The public [release notes](https://github.com/stevesolun/AdAway/releases/tag/v13.5.8b)
+  record the retained Disconnect list, fresh-task Apply, DNS control and two browser checks.
+  This was a system-installer check, not a repeat of the 7b app-initiated update.
 - Keep the remaining file reviews, untranslated guidance, workflow variants,
   and intermittent Android 11 first-DNS-query investigation in the audit.
   A physical phone is not emulated evidence; root is not a VPN beta requirement.
 
-### 13.5.8b (130508): isolated beta handoff, not published
+### Historical 13.5.8b candidate handoff (before publication)
 
 - [x] Record the protected refresh fixes: wait for the tunnel on manual Apply,
   keep targeted acknowledgements scoped, and invalidate VPN decisions even on
@@ -149,9 +226,10 @@ The bounded beta release does not complete this ongoing audit.
 - [x] Reconcile the combined Android run: 688 passed, 21 skipped, no failures
   (709 total). Keep the intermittent
   Home startup failure [#28](https://github.com/stevesolun/AdAway/issues/28)
-  open: one full-run failure, three individual passes, whole class 5/5, no
-  confirmed cause. The combined changes are local, not a protected merge or a
-  release. Public beta remains 13.5.7b; full audit remains open.
+  open: one full-run failure, the Home method passed in three paired replays,
+  whole class 5/5, no confirmed cause. At this checkpoint 13.5.7b was public;
+  the 709 cases belonged to the local candidate. The later hosted run for PR #30
+  recorded 689 passed, 21 skipped and no failures (710 total). The full audit remains open.
 
 # v13.4.5 - Agentic Loop + Domain Checker Actions (Superseded)
 
