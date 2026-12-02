@@ -7,6 +7,14 @@ The pinned signer is unchanged. Local verification accepted the signed beta
 manifest, APK/SBOM checksums and strict artifact/license boundary; it did not
 verify hosted provenance. A tagged build must be verified independently.
 
+**Evidence availability (2026-12-02 test phase): blocked.** This worktree
+contains neither the signed APK nor the four linked reports and original
+final-suite transcripts. The report links point into ignored build output;
+no accessible original bundle is recorded here. The results and hashes below
+are historical records, not reverified results from this test phase. The
+original hash-matched APK and transcripts, together with the signed UI
+receipts, remain required for review. Fresh debug runs cannot replace them.
+
 The protected destination is `master`. It requires Development build,
 Connected Android tests, Validate locales, C++ analysis, Java analysis and
 CodeQL. Protection applies to administrators; force pushes and deletion are
@@ -48,7 +56,7 @@ record the follow-up request without launching another downloader. The
 selection, job membership and geometry assertions were retained. This did
 not change the signed APK.
 
-**Final local beta exit: passed.** The [unfiltered final suites][suites]
+**Recorded final local beta exit: passed.** The [unfiltered final suites][suites]
 each matched 798 distinct starts to 798 terminal method IDs. Android 11 and
 14 each recorded **773 passed, 25 assumption skips, zero failures**. #32 and
 both Discover tab-return tests passed on both platforms. Initial runs had

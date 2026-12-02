@@ -329,6 +329,7 @@ public class HostsStartupCheckInstrumentedTest {
             assertSourceMessage(home, R.string.notification_configuration_failed);
             assertSourceMessage(home, R.string.error_no_connection_message);
             assertEquals(0, otherRequests.get());
+            UiEvidence.capture(app, "full-retrieval-offline-failure-keeps-check");
 
             disconnected.set(false);
             clickSourcesAction(home, R.string.menu_update_all);
@@ -338,10 +339,119 @@ public class HostsStartupCheckInstrumentedTest {
             assertEquals(1, dao.getByUrl(URL).orElseThrow().getSize());
             home.onActivity(a -> assertFalse("Successful full retrieval must retire the offline check",
                     a.findViewById(R.id.source_metadata_check_status).isShown()));
+            UiEvidence.capture(app, "full-retrieval-success-retires-offline-check");
             home.recreate();
             assertSourceMessage(home, R.string.notification_configuration_changed);
             home.onActivity(a -> assertFalse(a.findViewById(R.id.source_metadata_check_status).isShown()));
+            UiEvidence.capture(app, "full-retrieval-recreated-pending-protection");
         } finally {
+            swap(AdAwayApplication.class, app, "sourceModel", online);
+        }
+    }
+
+    @Test public void successfulFileOnlyRetrievalKeepsOfflineBanner() throws Exception {
+        SourceModel online = app.getSourceModel();
+        installSwitchableConnection(new AtomicBoolean(true));
+        try (ActivityScenario<HomeActivity> home = ActivityScenario.launch(launcher())) {
+            home.onActivity(a -> a.findViewById(R.id.nav_sources).performClick());
+            clickSourcesCheck(home);
+            assertSourceMessage(home, R.string.error_no_connection_message);
+            dao.setSourceEnabled(inserted.get(0).getId(), false);
+            String file = "content://org.adaway.test.hosts/success.txt";
+            HostsSource local = new HostsSource();
+            local.setLabel("Offline file");
+            local.setUrl(file);
+            local.setEnabled(true);
+            dao.insert(local);
+            inserted.add(dao.getByUrl(file).orElseThrow());
+
+            clickSourcesAction(home, R.string.menu_update_all);
+            // Editing the enabled selection already shows the same pending-change message.
+            // Wait for the imported file itself, not that preexisting snackbar.
+            long deadline = SystemClock.elapsedRealtime() + 10000;
+            while ((dao.getByUrl(file).orElseThrow().getSize() != 2 || protection.applies.get() != 1)
+                    && SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(25);
+            }
+            assertSourceMessage(home, R.string.notification_configuration_changed);
+            assertEquals(2, dao.getByUrl(file).orElseThrow().getSize());
+            assertEquals(1, protection.applies.get());
+            assertNotNull(AppDatabase.getInstance(app).hostEntryDao().getEntry("fresh-success.example"));
+            assertNotNull(AppDatabase.getInstance(app).hostEntryDao().getEntry("second-success.example"));
+            assertEquals(0, otherRequests.get());
+            assertSourceMessage(home, R.string.error_no_connection_message);
+            home.recreate();
+            assertSourceMessage(home, R.string.error_no_connection_message);
+            UiEvidence.capture(app, "file-only-retrieval-keeps-offline-check");
+        } finally {
+            awaitIdle();
+            swap(AdAwayApplication.class, app, "sourceModel", online);
+        }
+    }
+
+    @Test public void failedNetworkRetrievalKeepsOfflineBanner() throws Exception {
+        SourceModel online = app.getSourceModel();
+        AtomicBoolean disconnected = new AtomicBoolean(true);
+        installSwitchableConnection(disconnected);
+        OkHttpClient failing = new OkHttpClient.Builder().addInterceptor(chain -> {
+            otherRequests.incrementAndGet();
+            return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(503).message("Unavailable").body(ResponseBody.create(null, "")).build();
+        }).build();
+        swap(SourceModel.class, app.getSourceModel(), "cachedHttpClient", failing);
+        try (ActivityScenario<HomeActivity> home = ActivityScenario.launch(launcher())) {
+            home.onActivity(a -> a.findViewById(R.id.nav_sources).performClick());
+            clickSourcesCheck(home);
+            assertSourceMessage(home, R.string.error_no_connection_message);
+            disconnected.set(false);
+
+            clickSourcesAction(home, R.string.menu_update_all);
+            assertSourceMessage(home, R.string.notification_configuration_failed);
+            assertTrue("Full retrieval must attempt the network", otherRequests.get() > 0);
+            assertEquals(0, protection.applies.get());
+            assertSourceMessage(home, R.string.error_no_connection_message);
+        } finally {
+            awaitIdle();
+            swap(AdAwayApplication.class, app, "sourceModel", online);
+        }
+    }
+
+    @Test public void cancelledNetworkRetrievalKeepsOfflineBanner() throws Exception {
+        SourceModel online = app.getSourceModel();
+        AtomicBoolean disconnected = new AtomicBoolean(true);
+        installSwitchableConnection(disconnected);
+        CountDownLatch requested = new CountDownLatch(1), respond = new CountDownLatch(1);
+        OkHttpClient held = new OkHttpClient.Builder().addInterceptor(chain -> {
+            otherRequests.incrementAndGet();
+            requested.countDown();
+            try {
+                if (!respond.await(15, TimeUnit.SECONDS)) throw new IOException("Held retrieval timed out");
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new IOException(error);
+            }
+            return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                    .code(200).message("fixture")
+                    .body(ResponseBody.create(null, "0.0.0.0 cancelled-fixture.example\n")).build();
+        }).build();
+        swap(SourceModel.class, app.getSourceModel(), "cachedHttpClient", held);
+        try (ActivityScenario<HomeActivity> home = ActivityScenario.launch(launcher())) {
+            home.onActivity(a -> a.findViewById(R.id.nav_sources).performClick());
+            clickSourcesCheck(home);
+            assertSourceMessage(home, R.string.error_no_connection_message);
+            disconnected.set(false);
+
+            clickSourcesAction(home, R.string.menu_update_all);
+            assertTrue("Full retrieval must reach held network response", requested.await(10, TimeUnit.SECONDS));
+            app.getSourceModel().requestStop();
+            respond.countDown();
+            awaitIdle();
+            assertEquals(0, protection.applies.get());
+            assertEquals(17, dao.getByUrl(URL).orElseThrow().getSize());
+            assertSourceMessage(home, R.string.error_no_connection_message);
+        } finally {
+            respond.countDown();
+            awaitIdle();
             swap(AdAwayApplication.class, app, "sourceModel", online);
         }
     }

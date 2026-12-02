@@ -561,10 +561,12 @@ public class DiscoverStateRegressionInstrumentedTest {
             assertChecked(scenario, 0, false);
             assertChecked(scenario, 2, true);
             assertTrue(work(FilterListsSubscribeAllWorker.UNIQUE_WORK_NAME).isEmpty());
+            captureSelection(scenario, 2, "discover-idle-tab-return-pruned-selection");
         }
         try (ActivityScenario<HomeActivity> fresh = ActivityScenario.launch(HomeActivity.class)) {
             enterDiscoverTab(fresh);
             assertChecked(fresh, 2, false);
+            captureSelection(fresh, 2, "discover-new-activity-independent-selection");
         }
     }
 
@@ -603,6 +605,8 @@ public class DiscoverStateRegressionInstrumentedTest {
             assertEquals(WorkInfo.State.RUNNING, returned.get(0).getState());
             List<Boolean> returnedChecks = Arrays.asList(isRowChecked(scenario, 0),
                     isRowChecked(scenario, 1), isRowChecked(scenario, 2), isRowChecked(scenario, 3));
+            captureSelection(scenario, 0, "discover-active-tab-return-english-selection");
+            captureSelection(scenario, 2, "discover-active-tab-return-german-selection");
 
             holdDetail.countDown();
             waitFor("original job succeeded", () -> {
@@ -628,6 +632,23 @@ public class DiscoverStateRegressionInstrumentedTest {
                 updates.close();
             }
         }
+    }
+
+    private void captureSelection(ActivityScenario<HomeActivity> scenario, int position, String name) {
+        if (InstrumentationRegistry.getArguments().getString("evidenceDir") == null) return;
+        scenario.onActivity(a -> {
+            ((AppBarLayout) a.findViewById(R.id.filterlistsAppBar)).setExpanded(false, false);
+            RecyclerView list = a.findViewById(R.id.filterlistsRecyclerView);
+            ((LinearLayoutManager) list.getLayoutManager()).scrollToPositionWithOffset(position, 0);
+        });
+        waitForUi(scenario, "visible selection for evidence", a -> {
+            RecyclerView list = a.findViewById(R.id.filterlistsRecyclerView);
+            RecyclerView.ViewHolder holder = list.findViewHolderForAdapterPosition(position);
+            return holder != null && !list.isLayoutRequested()
+                    && visibleScreenRect(holder.itemView.findViewById(
+                    R.id.filterlistsItemSelectionCheckBox), new Rect());
+        });
+        UiEvidence.capture(context, name);
     }
 
     private static void tapDisabledPrivacyCheckbox(ActivityScenario<HomeActivity> scenario) {
