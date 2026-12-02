@@ -2,14 +2,12 @@
 
 ## Unreleased
 
-- Discover keeps checked filters when you visit another tab and return, even
-  while a bulk update is running. A fresh activity starts with no checks.
-- When a restored local filter needs Android's file permission again, Sources
-  tells you to choose the file instead of showing a clipped provider error.
-- After **Update all** succeeds online, Sources clears the earlier offline
-  warning. A failed retry or a newer check keeps its own feedback.
-- Picking a local filter file no longer gives AdAway lasting read access
-  until you save it. Discarding the draft leaves existing permissions alone.
+Candidate scope and recorded validation: [13.5.12b release record](tasks/audit-2026-11-25/deep-signoff/ship12-release.md).
+
+- Preserve Discover's checked rows across tabs; see [batch selection](README.md#add-a-filter-list-from-filterlistscom).
+- Replace restored-file provider errors with [file access recovery guidance](README.md#backup--restore).
+- Clear stale offline check feedback after recovery; see [Source Update Feedback](README.md#source-update-feedback) for when the warning clears.
+- Defer lasting file access until Save; see [local filter setup](README.md#add-a-custom-filter-list).
 - Turning a URL schedule off and back on, or deleting and re-adding it,
   no longer lets an earlier download consume its first scheduled run.
 - A download that finishes after you change a filter schedule no longer counts

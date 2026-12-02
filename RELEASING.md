@@ -101,7 +101,9 @@ Release variant apk does not behave like debug variant.
 Same goes for real device versus emulator.
 
 > [!IMPORTANT]
-> Final tests should be done with release apk variant on real device.
+> Stable-release sign-off requires final tests with the release APK on a real
+> device. A [bounded beta](#beta-releases) must explicitly disclose deferred
+> physical-device verification.
 
 Once tested, releases are posted on XDA development thread using the following template:
 ```

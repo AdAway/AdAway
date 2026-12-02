@@ -1085,6 +1085,8 @@ public class SourceEditAddEditInstrumentedTest {
         clickSourceCard(homeActivity, ADD_LABEL);
 
         SourceEditActivity editActivity = waitForActivity(SourceEditActivity.class);
+        // Resuming the editor can precede its asynchronous source lookup.
+        waitForFieldText(editActivity, R.id.labelEditText, ADD_LABEL);
         assertFieldText(editActivity, R.id.labelEditText, ADD_LABEL);
         assertFieldText(editActivity, R.id.location_edit_text, ADD_URL);
         clickViewById(editActivity, R.id.allow_format_button);

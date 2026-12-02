@@ -447,6 +447,8 @@ subscriptions. Bulk subscribe processes DNS-safe formats by default. Use
 an individual switch to opt into domain extraction from a mixed-format list.
 Selecting a row is not itself a subscription. A browser-only list may have
 no DNS-compatible rules; choosing it cannot make those rules work at the domain level.
+Checked rows survive switching tabs and returning, including during a bulk update.
+Changing the search or filters can remove checks for hidden rows.
 After removal, **Show subscribed** reflects the saved sources before the rule
 rebuild finishes. **Last subscription** describes the previous addition,
 not how many sources are currently subscribed.
@@ -472,7 +474,8 @@ not how many sources are currently subscribed.
 The region or publisher does not matter; see the
 [filter rule capability matrix](docs/filter-rule-capabilities.md) for supported syntax
 and DNS limitations. To use a local list, choose **File** in the editor and select
-it with Android's picker.
+it with Android's picker. AdAway keeps lasting read access only when you save;
+discarding the draft leaves existing file permissions unchanged.
 Remote refreshes require a direct public HTTPS route. AdAway does not fetch
 private network addresses or silently bypass a required system proxy.
 
@@ -484,6 +487,12 @@ found, or the check failed (including when offline). The status survives rotatio
 and leaving or reopening Sources while the app process remains alive. Repeated
 taps share an in-progress check. Once it finishes, **Close** dismisses the result
 without dismissing a pending **Apply**; use **Check updates** again to retry.
+
+A fully successful refresh of all enabled sources that includes a network source
+also clears the offline check warning that existed when the refresh began, even
+if the server reports that its rules are unchanged. Failed or canceled refreshes,
+file-only refreshes, and per-source **Update** actions do not clear it. A newer check's
+feedback and pending **Apply** changes remain independent.
 
 In VPN mode, automatic refreshes, including scheduled updates and downloads after
 subscribing or saving a source, refresh the rules without turning an off VPN on. Home reports
@@ -589,7 +598,9 @@ broader suffix rules remain intact.
 
 Restoring a source with the same URL updates its configuration while retaining its
 identity. Download newly restored sources or sources whose rule format changed, then
-apply. File-source read permission must be granted again when it is no longer available.
+apply. When a restored file source no longer has read permission, Sources asks you
+to choose the file again. Open its editor, choose the file with Android's picker,
+and save to grant access again. Renaming the source alone does not require that grant.
 
 Android's system backup, when enabled and available, also includes app preferences,
 saved filter sets, and global and per-source schedules. After Android restores that
