@@ -191,6 +191,28 @@ public class SourceLoaderTest {
         assertTrue(hosts.contains("plain.example.net"));
     }
 
+    @Test
+    public void testAllowListWildcardWithTrailingComment() {
+        List<String> hosts = loadAllowList(
+                "*.example.com # wildcard with comment\n"
+        );
+        assertEquals(1, hosts.size());
+        assertTrue(hosts.contains("*.example.com"));
+    }
+
+    @Test
+    public void testAllowListCommentOnlyLines() {
+        List<String> hosts = loadAllowList(
+                """
+                        # full line comment
+                          # indented comment
+                        
+                          \s
+                        """
+        );
+        assertTrue(hosts.isEmpty());
+    }
+
     private static List<String> loadAllowList(String content) {
         HostsSource source = new HostsSource();
         source.setId(1);
