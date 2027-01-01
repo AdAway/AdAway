@@ -4,12 +4,13 @@
 
 - Add always-on VPN detection during setup
 - Add category to the quick settings tile
+- Fix allow list entries with trailing comments being ignored
 - Improve web signal handling and OOM killer
 - Update mongoose web server
 - Update Android gradle plugin
 - Update NDK
 
-Special thanks to El-Virus, Fry-kun and NightlyNexus for their contributions.
+Special thanks to El-Virus, Fry-kun, NightlyNexus and shamilhabeebnelli for their contributions.
 
 ## [6.1.4] - 2024-10-27
 
