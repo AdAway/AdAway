@@ -8,7 +8,6 @@ import static org.adaway.util.Constants.LOCALHOST_HOSTNAME;
 import static org.adaway.util.Constants.LOCALHOST_IPV4;
 import static org.adaway.util.Constants.LOCALHOST_IPV6;
 
-import org.adaway.db.dao.HostListItemDao;
 import org.adaway.db.entity.HostListItem;
 import org.adaway.db.entity.HostsSource;
 import org.adaway.db.entity.ListType;
@@ -22,6 +21,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -46,15 +46,12 @@ class SourceLoader {
         this.source = hostsSource;
     }
 
-    void parse(BufferedReader reader, HostListItemDao hostListItemDao) {
-        // Clear current hosts
-        hostListItemDao.clearSourceHosts(this.source.getId());
-        // Create batch
+    void parse(BufferedReader reader, Consumer<HostListItem[]> inserter) {
         int parserCount = 3;
         LinkedBlockingQueue<String> hostsLineQueue = new LinkedBlockingQueue<>();
         LinkedBlockingQueue<HostListItem> hostsListItemQueue = new LinkedBlockingQueue<>();
         SourceReader sourceReader = new SourceReader(reader, hostsLineQueue, parserCount);
-        ItemInserter inserter = new ItemInserter(hostsListItemQueue, hostListItemDao, parserCount);
+        ItemInserter itemInserter = new ItemInserter(hostsListItemQueue, inserter, parserCount);
         ExecutorService executorService = Executors.newFixedThreadPool(
                 parserCount + 2,
                 r -> new Thread(r, TAG)
@@ -63,7 +60,7 @@ class SourceLoader {
         for (int i = 0; i < parserCount; i++) {
             executorService.execute(new HostListItemParser(this.source, hostsLineQueue, hostsListItemQueue));
         }
-        Future<Integer> inserterFuture = executorService.submit(inserter);
+        Future<Integer> inserterFuture = executorService.submit(itemInserter);
         try {
             Integer inserted = inserterFuture.get();
             Timber.i("%s host list items inserted.", inserted);
@@ -76,16 +73,8 @@ class SourceLoader {
         executorService.shutdown();
     }
 
-    private static class SourceReader implements Runnable {
-        private final BufferedReader reader;
-        private final BlockingQueue<String> queue;
-        private final int parserCount;
-
-        private SourceReader(BufferedReader reader, BlockingQueue<String> queue, int parserCount) {
-            this.reader = reader;
-            this.queue = queue;
-            this.parserCount = parserCount;
-        }
+    private record SourceReader(BufferedReader reader, BlockingQueue<String> queue,
+                                int parserCount) implements Runnable {
 
         @Override
         public void run() {
@@ -102,16 +91,8 @@ class SourceLoader {
         }
     }
 
-    private static class HostListItemParser implements Runnable {
-        private final HostsSource source;
-        private final BlockingQueue<String> lineQueue;
-        private final BlockingQueue<HostListItem> itemQueue;
-
-        private HostListItemParser(HostsSource source, BlockingQueue<String> lineQueue, BlockingQueue<HostListItem> itemQueue) {
-            this.source = source;
-            this.lineQueue = lineQueue;
-            this.itemQueue = itemQueue;
-        }
+    private record HostListItemParser(HostsSource source, BlockingQueue<String> lineQueue,
+                                      BlockingQueue<HostListItem> itemQueue) implements Runnable {
 
         @Override
         public void run() {
@@ -213,16 +194,9 @@ class SourceLoader {
         }
     }
 
-    private static class ItemInserter implements Callable<Integer> {
-        private final BlockingQueue<HostListItem> hostListItemQueue;
-        private final HostListItemDao hostListItemDao;
-        private final int parserCount;
-
-        private ItemInserter(BlockingQueue<HostListItem> itemQueue, HostListItemDao hostListItemDao, int parserCount) {
-            this.hostListItemQueue = itemQueue;
-            this.hostListItemDao = hostListItemDao;
-            this.parserCount = parserCount;
-        }
+    private record ItemInserter(BlockingQueue<HostListItem> hostListItemQueue,
+                                Consumer<HostListItem[]> inserter,
+                                int parserCount) implements Callable<Integer> {
 
         @Override
         public Integer call() {
@@ -244,7 +218,7 @@ class SourceLoader {
                     } else {
                         batch[cacheSize++] = item;
                         if (cacheSize >= batch.length) {
-                            this.hostListItemDao.insert(batch);
+                            this.inserter.accept(batch);
                             inserted += cacheSize;
                             cacheSize = 0;
                         }
@@ -258,7 +232,7 @@ class SourceLoader {
             // Flush current batch
             HostListItem[] remaining = new HostListItem[cacheSize];
             System.arraycopy(batch, 0, remaining, 0, remaining.length);
-            this.hostListItemDao.insert(remaining);
+            this.inserter.accept(remaining);
             inserted += cacheSize;
             // Return number of inserted items
             return inserted;
