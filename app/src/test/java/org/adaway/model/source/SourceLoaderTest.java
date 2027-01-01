@@ -1,6 +1,5 @@
 package org.adaway.model.source;
 
-import org.adaway.db.dao.HostListItemDao;
 import org.adaway.db.entity.HostListItem;
 import org.adaway.db.entity.HostsSource;
 import org.adaway.util.RegexUtils;
@@ -8,7 +7,6 @@ import org.junit.Test;
 
 import java.io.BufferedReader;
 import java.io.StringReader;
-import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -180,10 +178,12 @@ public class SourceLoaderTest {
     @Test
     public void testAllowListLineWithTrailingComment() {
         List<String> hosts = loadAllowList(
-                "# allow list\n"
-                        + "example.com # my bank\n"
-                        + "  sub.example.org   # indented\n"
-                        + "plain.example.net\n"
+                """
+                        # allow list
+                        example.com # trailing comment
+                          sub.example.org   # indented comment
+                        plain.example.net
+                        """
         );
         assertEquals(3, hosts.size());
         assertTrue(hosts.contains("example.com"));
@@ -196,21 +196,15 @@ public class SourceLoaderTest {
         source.setId(1);
         source.setAllowEnabled(true);
         List<String> hosts = new ArrayList<>();
-        HostListItemDao dao = (HostListItemDao) Proxy.newProxyInstance(
-                HostListItemDao.class.getClassLoader(),
-                new Class<?>[]{HostListItemDao.class},
-                (proxy, method, args) -> {
-                    if ("insert".equals(method.getName())) {
-                        if (args[0] instanceof HostListItem[]) {
-                            for (HostListItem item : (HostListItem[]) args[0]) {
-                                hosts.add(item.getHost());
-                            }
-                        }
+        // The batches passed to the consumer are reused, so copy the hosts out of them
+        new SourceLoader(source).parse(
+                new BufferedReader(new StringReader(content)),
+                batch -> {
+                    for (HostListItem item : batch) {
+                        hosts.add(item.getHost());
                     }
-                    return null;
                 }
         );
-        new SourceLoader(source).parse(new BufferedReader(new StringReader(content)), dao);
         return hosts;
     }
 }
